@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "h1st0ry3d.osetty",
+  "name": "Osetty",
+  "version": "0.1.0",
+  "author": "h1st0ry3d",
+  "license": "MIT",
+  "description": "Set and see monitor settings from the bar: HDR mode, bit depth, SDR brightness and saturation, refresh rate and VRR.",
+  "kinds": [
+    "bar-widget",
+    "panel"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml",
+    "panel": "Panel.qml"
+  }
+}
