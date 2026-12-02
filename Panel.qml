@@ -73,10 +73,10 @@ Panel {
     // edid. Choosing one of these means SDR mode with that gamut.
     property string gamut: "srgb"
     readonly property var gamuts: [
-        { id: "srgb", label: "sRGB", tip: "Accurate SDR: no extra saturation" },
-        { id: "wide", label: "Wide", tip: "BT.2020 primaries: the saturated SDR look" },
-        { id: "dcip3", label: "DCI-P3", tip: "DCI-P3 primaries" },
-        { id: "edid", label: "EDID", tip: "Primaries from the display's EDID" }
+        { id: "srgb", label: "sRGB", tip: "Accurate SDR: no conversion of the primaries" },
+        { id: "wide", label: "Wide", tip: "BT.2020 primaries, signalled to the display as BT.2020. A primaries conversion, not a saturation boost" },
+        { id: "dcip3", label: "DCI-P3", tip: "DCI-P3 primaries. A conversion, not a saturation boost" },
+        { id: "edid", label: "EDID", tip: "Primaries from the display EDID (often inaccurate)" }
     ]
     // Which gamut button to light up: the saved one while SDR is chosen, else
     // whatever the compositor resolved to when the output is in SDR.
@@ -594,13 +594,16 @@ Panel {
                         wrapMode: Text.WordWrap
                     }
 
-                    // An SDR look is a gamut: pick one here and the output goes SDR
-                    // with those primaries, which is the only SDR saturation control
-                    // Hyprland has. None of these touch HDR; the HDR row sets a PQ
-                    // preset instead.
+                    // A gamut is a primaries conversion, not a saturation knob:
+                    // sRGB content is converted *into* those primaries, so on a display
+                    // that honours the signal the picture should look the same, and on
+                    // one that misreads it, washed out. Measured on this panel the mean
+                    // saturation moves a few percent (0.107 sRGB -> 0.092 wide at
+                    // 8 bpc), which is why the buttons read as identical. Hyprland has
+                    // no SDR saturation at all: only the HDR path below has one.
                     Text {
                         width: parent.width
-                        text: "Colour (SDR)"
+                        text: "Colour space (SDR)"
                         textFormat: Text.PlainText
                         color: Util.alpha(Color.foreground, 0.7)
                         font.family: Style.font.family
@@ -708,11 +711,13 @@ Panel {
                         width: parent.width
                         text: root.hdrActive
                             ? "SDR white and saturation only exist while the output is HDR: "
-                              + "they map SDR content into the HDR image. On an SDR output they "
-                              + "are inert, so change the SDR colour with the gamut above."
+                              + "they map SDR content into the HDR image. That mapping is the "
+                              + "only saturation control here; the gamut row only converts "
+                              + "primaries."
                             : "Disabled: the output is SDR, and these two only shape SDR "
-                              + "content inside an HDR image. Use the gamut buttons above for "
-                              + "SDR colour."
+                              + "content inside an HDR image. Hyprland has no SDR saturation "
+                              + "and the gamut row only converts primaries, so a saturated SDR "
+                              + "look means HDR above."
                         textFormat: Text.PlainText
                         color: Util.alpha(Color.foreground, 0.55)
                         font.family: Style.font.family

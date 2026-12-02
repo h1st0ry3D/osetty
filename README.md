@@ -45,7 +45,7 @@ bar icon (gear) -> panel
   `auto` at 8 bpc reads back as `srgb`; without remembering the choice a later
   bit-depth change would turn auto into plain sRGB.
 
-## HDR-only sliders, and SDR colour
+## HDR-only sliders, and what the gamut row really is
 
 `sdrsaturation` and `sdrbrightness` are not SDR settings. They scale **untagged
 SDR surfaces onto a PQ output**; the shader is `saturate(pixColor, dstxyz,
@@ -56,10 +56,30 @@ an SDR output with the value at 1.0 and at 2.0. They are therefore labelled
 
 Hyprland has no SDR saturation option at all (`hyprctl getoption
 render:sdr_saturation` → no such option; the only saturation key anywhere is
-`sdrsaturation`). The SDR colour control is the gamut, which is the **Colour
-(SDR)** row: `srgb` (accurate), `wide` (BT.2020 primaries, the saturated look),
-`dcip3`, `edid`. Picking one sets `cm` to it, which is an SDR output with those
-primaries. `wide` is what `cm = "auto"` resolves to at 10 bpc.
+`sdrsaturation`). The **Colour space (SDR)** row is not a saturation control
+either: `srgb`, `wide`, `dcip3`, `edid` convert sRGB content *into* those
+primaries. On a display that honours the signal the picture should stay the
+same; on one that misreads it, it looks washed out. Measured on a Samsung 4K TV
+at 8 bpc, mean HSL saturation over the same crop:
+
+| preset | mean saturation |
+|---|---|
+| `srgb` | 0.1068 |
+| `wide` | 0.0923 |
+| `edid` | 0.0855 |
+
+A few percent, in the *dimmer* direction — which is why the buttons read as
+identical. There is also no hardware CTM on nvidia-drm (`modetest -c` exposes no
+CTM/degamma/gamma_lut property), so nothing can apply a real SDR saturation
+transform at the output.
+
+The only saturation control that exists is the HDR path: `cm = "hdr"` (or
+`hdredid`) plus `sdrsaturation`/`sdrbrightness`, which map SDR content into the
+HDR image. That is the saturated look. SDR is the plain, untonemapped one.
+
+Practical split: **HDR** for the desktop (the saturated look), **SDR** for
+fullscreen games that go flat when tonemapped into an HDR output. Both are one
+button in the panel.
 
 ## Runtime only
 
