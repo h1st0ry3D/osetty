@@ -1,2 +1,92 @@
-# osetty
-Omarchy plugin for some quick settings like monitor refresh rate, colors &amp; hdr
+# Osetty
+
+Omarchy plugin for some quick settings like monitor refresh rate, colors & HDR.
+
+This first version is the Monitor section: HDR mode, bit depth, SDR white and
+saturation, refresh rate and VRR, read from and written to the running Hyprland
+session.
+
+![the panel](preview.png)
+
+```
+bar icon (gear) -> panel
+  Osetty
+  3840x2160@60 · HDR auto · 10-bit
+  ------------------------------
+  Monitor
+  HDR      [ Auto ] [ HDR ] [ SDR ]
+  Preset wide · XBGR2101010
+  Bit depth        [ 8-bit ] [ 10-bit ]
+  SDR white 1.30        [----------o----]
+  SDR saturation 1.15   [--------o------]
+  ------------------------------
+  Refresh rate
+  Now 60 Hz at 3840x2160
+  [ 30 ] [ 45 ] [ 60 ] [ 120 ] [ 144 ]
+  Offered here: 24, 25, 30, 50, 60 Hz
+  [x] Adaptive sync (VRR)
+```
+
+## How it works
+
+- Reads `hyprctl monitors -j`, so the panel shows what the compositor is doing
+  rather than what a config file asks for.
+- Applies changes with `hyprctl eval` and a complete `hl.monitor({...})` rule.
+  Hyprland's Lua config rejects `hyprctl keyword`, and a rule that named only one
+  field would drop mode, position, scale and VRR from the display.
+- Every output is offered except headless ones (empty EDID description). Those
+  are Sunshine's `STREAM` target: re-applying a rule there rebuilds the capture
+  mode under a live stream.
+- Rate buttons are limited to the rates the display offers *at the current
+  resolution*; the rest are greyed out instead of silently doing nothing.
+- The HDR choice is remembered in `~/.local/state/osetty/state.json`. Hyprland
+  reports the resolved preset, so `auto` at 8 bpc reads back as `srgb`; without
+  remembering the choice a later bit-depth change would turn auto into plain sRGB.
+
+## Runtime only
+
+A change lives until the next `hyprctl reload` or compositor restart, which
+re-applies `~/.config/hypr/monitors.lua`. Keep a setting by editing that file.
+
+## Requires
+
+- Omarchy with the Quickshell shell, Hyprland 0.55+ (Lua config)
+
+## Install
+
+```bash
+git clone <repo> ~/github/osetty
+ln -s ../../../github/osetty ~/.config/omarchy/plugins/h1st0ry3d.osetty
+omarchy plugin enable h1st0ry3d.osetty --section right --before omarchy.monitor
+```
+
+`omarchy plugin enable` adds the bar entry; add the plugin entry too if the
+panel should be loadable on demand:
+
+```json
+{ "plugins": [ { "id": "h1st0ry3d.osetty", "enabled": true } ] }
+```
+
+## Scripting
+
+```bash
+omarchy-shell h1st0ry3d.osetty.actions hdrAuto
+omarchy-shell h1st0ry3d.osetty.actions hdrOn
+omarchy-shell h1st0ry3d.osetty.actions hdrOff
+omarchy-shell h1st0ry3d.osetty.actions bitDepth 10
+omarchy-shell h1st0ry3d.osetty.actions refreshRate 60
+omarchy-shell h1st0ry3d.osetty.actions vrr
+omarchy-shell h1st0ry3d.osetty.actions refresh
+omarchy-shell h1st0ry3d.osetty.actions panel
+```
+
+`panel` toggles the popup from a keybinding; the shell's own `shell summon` path
+only reaches first-party bar widgets.
+
+## Adding another section
+
+Each section is a `PanelSectionHeader` plus rows in the one `Column` in
+`Panel.qml`, and a `hl.monitor` (or other `hl.*`) call in a setter. Panel height
+is fixed at `Style.space(700)` on purpose: deriving it from loaded content made
+the card open at zero height, and re-deriving it right after opening is the
+resize path that has aborted Qt Wayland. Longer sections scroll.

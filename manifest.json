@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "author": "h1st0ry3d",
   "license": "MIT",
-  "description": "Set and see monitor settings from the bar: HDR mode, bit depth, SDR brightness and saturation, refresh rate and VRR.",
+  "description": "Omarchy plugin for some quick settings like monitor refresh rate, colors & HDR.",
   "kinds": [
     "bar-widget",
     "panel"
