@@ -21,6 +21,9 @@ bar icon (gear) -> panel
   SDR white (HDR only) 1.30   [----------o----]
   SDR saturation (HDR only) 1.15 [--------o------]
   ------------------------------
+  Resolution
+  [ 720p ] [ 1080p ] [ 1440p ] [ 4K ]
+  ------------------------------
   Refresh rate
   Now 60 Hz at 3840x2160
   [ 30 ] [ 45 ] [ 60 ] [ 120 ] [ 144 ]
@@ -40,6 +43,11 @@ bar icon (gear) -> panel
   mode under a live stream.
 - Rate buttons are limited to the rates the display offers *at the current
   resolution*; the rest are greyed out instead of silently doing nothing.
+- Resolution buttons are the four usual sizes (720p, 1080p, 1440p, 4K). A size
+  the display has no mode for is greyed out. Changing size keeps the current
+  refresh rate when that size offers it, otherwise it takes the fastest rate the
+  size has — a mode string with an unsupported rate is silently ignored by
+  Hyprland.
 - The HDR choice and the SDR gamut are remembered in
   `~/.local/state/osetty/state.json`. Hyprland reports the resolved preset, so
   `auto` at 8 bpc reads back as `srgb`; without remembering the choice a later
@@ -114,6 +122,7 @@ omarchy-shell h1st0ry3d.osetty.actions hdrOff
 omarchy-shell h1st0ry3d.osetty.actions gamut wide
 omarchy-shell h1st0ry3d.osetty.actions bitDepth 10
 omarchy-shell h1st0ry3d.osetty.actions refreshRate 60
+omarchy-shell h1st0ry3d.osetty.actions resolution 2560 1440
 omarchy-shell h1st0ry3d.osetty.actions vrr
 omarchy-shell h1st0ry3d.osetty.actions refresh
 omarchy-shell h1st0ry3d.osetty.actions panel

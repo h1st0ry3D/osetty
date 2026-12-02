@@ -139,6 +139,16 @@ Panel {
         + "@" + root.modeHz
 
     readonly property var rateChoices: [30, 45, 60, 120, 144]
+
+    // Every mode the display offers, so a resolution can keep the refresh rate
+    // it had and only fall back when that size does not offer it.
+    property var modes: []
+    readonly property var resolutions: [
+        { label: "720p", width: 1280, height: 720 },
+        { label: "1080p", width: 1920, height: 1080 },
+        { label: "1440p", width: 2560, height: 1440 },
+        { label: "4K", width: 3840, height: 2160 }
+    ]
     readonly property bool busy: applyProcess.running
 
     function escapeOutput(name) {
@@ -189,7 +199,8 @@ Panel {
         root.sdrBrightness = Number(chosen.sdrBrightness) || 1
         root.sdrSaturation = Number(chosen.sdrSaturation) || 1
         root.vrrOn = chosen.vrr === true
-        root.rates = root.ratesFor(chosen)
+        root.modes = root.modesFor(chosen)
+        root.rates = root.ratesForMode(chosen.width, chosen.height)
         root.loaded = true
         root.problem = ""
 
@@ -202,22 +213,55 @@ Panel {
         }
     }
 
-    // Only the rates offered at the current resolution: a display can expose
-    // 144 Hz at 1440p and nothing above 60 at 4K, and a mode string with a rate
-    // it does not support is silently ignored.
-    function ratesFor(output) {
-        var modes = output.availableModes || []
-        var prefix = output.width + "x" + output.height + "@"
+    // "3840x2160@60.00Hz" -> { width, height, hz }. Duplicates are dropped: the
+    // same size and rate can appear twice with different timings.
+    function modesFor(output) {
+        var list = output.availableModes || []
+        var out = []
+        for (var i = 0; i < list.length; i++) {
+            var parts = String(list[i]).match(/^(\d+)x(\d+)@([0-9.]+)Hz$/)
+            if (!parts) continue
+            var w = parseInt(parts[1], 10)
+            var h = parseInt(parts[2], 10)
+            var hz = Math.round(parseFloat(parts[3]))
+            if (!isFinite(hz)) continue
+            var seen = false
+            for (var k = 0; k < out.length; k++) {
+                if (out[k].width === w && out[k].height === h && out[k].hz === hz) {
+                    seen = true
+                    break
+                }
+            }
+            if (!seen) out.push({ width: w, height: h, hz: hz })
+        }
+        return out
+    }
+
+    // Only the rates offered at one resolution: a display can expose 144 Hz at
+    // 1440p and nothing above 60 at 4K, and a mode string with a rate it does
+    // not support is silently ignored.
+    function ratesForMode(width, height) {
         var seen = []
-        for (var i = 0; i < modes.length; i++) {
-            var mode = String(modes[i])
-            if (mode.indexOf(prefix) !== 0) continue
-            var hz = Math.round(parseFloat(mode.substr(prefix.length)))
-            if (!isFinite(hz) || seen.indexOf(hz) >= 0) continue
-            seen.push(hz)
+        for (var i = 0; i < root.modes.length; i++) {
+            var m = root.modes[i]
+            if (m.width !== width || m.height !== height) continue
+            if (seen.indexOf(m.hz) >= 0) continue
+            seen.push(m.hz)
         }
         seen.sort(function(a, b) { return a - b })
         return seen
+    }
+
+    function resolutionAvailable(width, height) {
+        return root.ratesForMode(width, height).length > 0
+    }
+
+    // Keep the current rate when the new size offers it, else the fastest it has.
+    function rateForSize(width, height) {
+        var offered = root.ratesForMode(width, height)
+        if (offered.length === 0) return 0
+        if (offered.indexOf(root.modeHz) >= 0) return root.modeHz
+        return offered[offered.length - 1]
     }
 
     function rateAvailable(hz) {
@@ -370,6 +414,16 @@ Panel {
         root.rule({ bitdepth: bits })
     }
 
+    function setResolution(width, height) {
+        var hz = root.rateForSize(width, height)
+        if (hz === 0) return
+        root.modeWidth = width
+        root.modeHeight = height
+        root.modeHz = hz
+        root.rates = root.ratesForMode(width, height)
+        root.rule({ mode: width + "x" + height + "@" + hz })
+    }
+
     function setRate(hz) {
         root.modeHz = hz
         root.rule({ mode: root.modeWidth + "x" + root.modeHeight + "@" + hz })
@@ -415,6 +469,9 @@ Panel {
         }
         function bitDepth(bits: int): void { root.setBitDepth(bits === 10 ? 10 : 8) }
         function refreshRate(hz: int): void { root.setRate(hz) }
+        function resolution(width: int, height: int): void {
+            root.setResolution(width, height)
+        }
         function vrr(): void { root.toggleVrr() }
         function refresh(): void { root.refresh() }
         // The shell's own summon path only reaches first-party bar widgets, so the
@@ -450,7 +507,7 @@ Panel {
         // at zero height and grow late, and re-deriving the height right after
         // opening is the resize path that has aborted Qt Wayland before. The
         // sections scroll inside instead.
-        contentHeight: dropdown.fittedContentHeight(Style.space(760), Style.space(760))
+        contentHeight: dropdown.fittedContentHeight(Style.space(880), Style.space(880))
 
         PanelKeyCatcher {
             id: keyCatcher
@@ -718,6 +775,61 @@ Panel {
                               + "content inside an HDR image. Hyprland has no SDR saturation "
                               + "and the gamut row only converts primaries, so a saturated SDR "
                               + "look means HDR above."
+                        textFormat: Text.PlainText
+                        color: Util.alpha(Color.foreground, 0.55)
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                        wrapMode: Text.WordWrap
+                    }
+
+                    PanelSeparator { foreground: Color.foreground }
+
+                    // -- resolution section
+                    PanelSectionHeader {
+                        text: "Resolution"
+                        foreground: Color.foreground
+                        fontFamily: Style.font.family
+                    }
+
+                    Row {
+                        width: parent.width
+                        spacing: Style.space(6)
+                        readonly property real cellWidth:
+                            (width - spacing * (root.resolutions.length - 1))
+                            / root.resolutions.length
+
+                        Repeater {
+                            model: root.resolutions
+                            delegate: Button {
+                                required property var modelData
+                                width: parent.cellWidth
+                                bordered: true
+                                selected: root.loaded
+                                    && root.modeWidth === modelData.width
+                                    && root.modeHeight === modelData.height
+                                // Greyed out where the display has no mode of that size.
+                                enabled: root.loaded && !root.busy
+                                    && root.resolutionAvailable(modelData.width, modelData.height)
+                                text: modelData.label
+                                tooltipText: {
+                                    var rates = root.ratesForMode(modelData.width, modelData.height)
+                                    if (rates.length === 0)
+                                        return "Not offered by this display"
+                                    return modelData.width + "x" + modelData.height
+                                        + " at " + rates.join(", ") + " Hz"
+                                }
+                                onClicked: root.setResolution(modelData.width, modelData.height)
+                            }
+                        }
+                    }
+
+                    Text {
+                        width: parent.width
+                        text: root.loaded
+                            ? "Refresh rate follows the size: " + root.modeHz
+                              + " Hz is kept when it is offered, else the fastest one is used."
+                            : ""
+                        visible: root.loaded
                         textFormat: Text.PlainText
                         color: Util.alpha(Color.foreground, 0.55)
                         font.family: Style.font.family
