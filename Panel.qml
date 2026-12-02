@@ -68,6 +68,27 @@ Panel {
     property string cmChoice: ""
     readonly property string selectedMode: root.cmChoice !== "" ? root.cmChoice : root.hdrMode
 
+    // The SDR gamut. `cm` is one field, so an SDR look is a preset too:
+    // srgb (accurate), wide (BT.2020 primaries, the saturated one), dcip3,
+    // edid. Choosing one of these means SDR mode with that gamut.
+    property string gamut: "srgb"
+    readonly property var gamuts: [
+        { id: "srgb", label: "sRGB", tip: "Accurate SDR: no extra saturation" },
+        { id: "wide", label: "Wide", tip: "BT.2020 primaries: the saturated SDR look" },
+        { id: "dcip3", label: "DCI-P3", tip: "DCI-P3 primaries" },
+        { id: "edid", label: "EDID", tip: "Primaries from the display's EDID" }
+    ]
+    // Which gamut button to light up: the saved one while SDR is chosen, else
+    // whatever the compositor resolved to when the output is in SDR.
+    readonly property string selectedGamut: {
+        if (root.cmChoice === "sdr") return root.gamut
+        if (root.selectedMode === "sdr") return root.cmPreset
+        return ""
+    }
+    // sdrsaturation/sdrbrightness only exist in the SDR->HDR mapping, so they do
+    // nothing on an SDR output and are disabled there instead of looking broken.
+    readonly property bool hdrActive: root.cmPreset === "hdr" || root.cmPreset === "hdredid"
+
     readonly property string stateDir: (Quickshell.env("HOME") || "") + "/.local/state/osetty"
     readonly property string stateFile: root.stateDir + "/state.json"
 
@@ -76,12 +97,13 @@ Panel {
         loadProcess.running = true
     }
 
-    function saveChoice(mode) {
+    function saveState() {
         // Fire-and-forget: the choice must survive the copy that handled the
         // click, and a Process object here would need per-copy state.
         Quickshell.execDetached(["bash", "-c",
             "mkdir -p '" + root.stateDir + "' && printf '%s\\n' '{\"hdr\":\""
-            + mode + "\"}' > '" + root.stateFile + "'"])
+            + root.cmChoice + "\",\"gamut\":\"" + root.gamut + "\"}' > '"
+            + root.stateFile + "'"])
     }
 
     Process {
@@ -93,9 +115,13 @@ Panel {
             onStreamFinished: {
                 var parsed = null
                 try { parsed = JSON.parse(String(text || "")) } catch (e) { parsed = null }
-                if (!parsed || typeof parsed.hdr !== "string") return
-                if (["auto", "hdr", "sdr"].indexOf(parsed.hdr) < 0) return
-                root.cmChoice = parsed.hdr
+                if (!parsed) return
+                if (typeof parsed.hdr === "string"
+                    && ["auto", "hdr", "sdr"].indexOf(parsed.hdr) >= 0)
+                    root.cmChoice = parsed.hdr
+                if (typeof parsed.gamut === "string"
+                    && ["srgb", "wide", "dcip3", "edid"].indexOf(parsed.gamut) >= 0)
+                    root.gamut = parsed.gamut
             }
         }
         // A rule that arrived while the file was being read waits for it, so a
@@ -239,14 +265,15 @@ Panel {
             root.pendingAfterLoad = o
             root.loadChoice()
             return
-        }        var bit = o.bitdepth !== undefined ? o.bitdepth : root.bitDepth
+        }
+        var bit = o.bitdepth !== undefined ? o.bitdepth : root.bitDepth
         // The live preset, not the three-button view of it: `wide`, `dcip3` and
         // the rest must survive a bit-depth or refresh change. Only an explicit
         // HDR choice rewrites it.
         var cm = o.cm !== undefined ? o.cm
             : root.cmChoice === "auto" ? "auto"
             : root.cmChoice === "hdr" ? "hdr"
-            : root.cmChoice === "sdr" ? "srgb"
+            : root.cmChoice === "sdr" ? root.gamut
             : root.cmPreset
         var brightness = o.sdrbrightness !== undefined ? o.sdrbrightness : root.sdrBrightness
         var saturation = o.sdrsaturation !== undefined ? o.sdrsaturation : root.sdrSaturation
@@ -324,10 +351,18 @@ Panel {
 
     function setHdr(mode) {
         root.cmChoice = mode
-        root.saveChoice(mode)
+        root.saveState()
         if (mode === "hdr") { root.cmPreset = "hdr"; root.rule({ cm: "hdr" }) }
         else if (mode === "auto") { root.cmPreset = "auto"; root.rule({ cm: "auto" }) }
-        else { root.cmPreset = "srgb"; root.rule({ cm: "srgb" }) }
+        else { root.cmPreset = root.gamut; root.rule({ cm: root.gamut }) }
+    }
+
+    function setGamut(gamut) {
+        root.gamut = gamut
+        root.cmChoice = "sdr"
+        root.cmPreset = gamut
+        root.saveState()
+        root.rule({ cm: gamut })
     }
 
     function setBitDepth(bits) {
@@ -375,6 +410,9 @@ Panel {
         function hdrAuto(): void { root.setHdr("auto") }
         function hdrOn(): void { root.setHdr("hdr") }
         function hdrOff(): void { root.setHdr("sdr") }
+        function gamut(name: string): void {
+            if (["srgb", "wide", "dcip3", "edid"].indexOf(name) >= 0) root.setGamut(name)
+        }
         function bitDepth(bits: int): void { root.setBitDepth(bits === 10 ? 10 : 8) }
         function refreshRate(hz: int): void { root.setRate(hz) }
         function vrr(): void { root.toggleVrr() }
@@ -412,7 +450,7 @@ Panel {
         // at zero height and grow late, and re-deriving the height right after
         // opening is the resize path that has aborted Qt Wayland before. The
         // sections scroll inside instead.
-        contentHeight: dropdown.fittedContentHeight(Style.space(700), Style.space(700))
+        contentHeight: dropdown.fittedContentHeight(Style.space(760), Style.space(760))
 
         PanelKeyCatcher {
             id: keyCatcher
@@ -556,6 +594,40 @@ Panel {
                         wrapMode: Text.WordWrap
                     }
 
+                    // An SDR look is a gamut: pick one here and the output goes SDR
+                    // with those primaries, which is the only SDR saturation control
+                    // Hyprland has. None of these touch HDR; the HDR row sets a PQ
+                    // preset instead.
+                    Text {
+                        width: parent.width
+                        text: "Colour (SDR)"
+                        textFormat: Text.PlainText
+                        color: Util.alpha(Color.foreground, 0.7)
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                    }
+
+                    Row {
+                        width: parent.width
+                        spacing: Style.space(6)
+                        readonly property real cellWidth:
+                            (width - spacing * (root.gamuts.length - 1)) / root.gamuts.length
+
+                        Repeater {
+                            model: root.gamuts
+                            delegate: Button {
+                                required property var modelData
+                                width: parent.cellWidth
+                                bordered: true
+                                selected: root.loaded && root.selectedGamut === modelData.id
+                                enabled: root.loaded && !root.busy
+                                text: modelData.label
+                                tooltipText: modelData.tip + ". Picks SDR with this gamut."
+                                onClicked: root.setGamut(modelData.id)
+                            }
+                        }
+                    }
+
                     Text {
                         width: parent.width
                         text: "Bit depth"
@@ -590,7 +662,7 @@ Panel {
                     // -- SDR mapping, only meaningful while HDR is engaged
                     Text {
                         width: parent.width
-                        text: "SDR white " + Number(root.sdrBrightness).toFixed(2)
+                        text: "SDR white (HDR only) " + Number(root.sdrBrightness).toFixed(2)
                         textFormat: Text.PlainText
                         color: Util.alpha(Color.foreground, 0.7)
                         font.family: Style.font.family
@@ -605,14 +677,14 @@ Panel {
                         maximum: 2.0
                         step: 0.05
                         value: root.sdrBrightness
-                        enabled: root.loaded
+                        enabled: root.loaded && root.hdrActive
                         onMoved: function(v) { root.sdrBrightness = v; sliderSettle.restart() }
                         onReleased: function(v) { root.sdrBrightness = v; root.rule({ sdrbrightness: v }) }
                     }
 
                     Text {
                         width: parent.width
-                        text: "SDR saturation " + Number(root.sdrSaturation).toFixed(2)
+                        text: "SDR saturation (HDR only) " + Number(root.sdrSaturation).toFixed(2)
                         textFormat: Text.PlainText
                         color: Util.alpha(Color.foreground, 0.7)
                         font.family: Style.font.family
@@ -627,15 +699,20 @@ Panel {
                         maximum: 2.0
                         step: 0.05
                         value: root.sdrSaturation
-                        enabled: root.loaded
+                        enabled: root.loaded && root.hdrActive
                         onMoved: function(v) { root.sdrSaturation = v; sliderSettle.restart() }
                         onReleased: function(v) { root.sdrSaturation = v; root.rule({ sdrsaturation: v }) }
                     }
 
                     Text {
                         width: parent.width
-                        text: "SDR white and saturation shape how SDR content looks in an HDR "
-                            + "output. They do nothing while the preset is SDR."
+                        text: root.hdrActive
+                            ? "SDR white and saturation only exist while the output is HDR: "
+                              + "they map SDR content into the HDR image. On an SDR output they "
+                              + "are inert, so change the SDR colour with the gamut above."
+                            : "Disabled: the output is SDR, and these two only shape SDR "
+                              + "content inside an HDR image. Use the gamut buttons above for "
+                              + "SDR colour."
                         textFormat: Text.PlainText
                         color: Util.alpha(Color.foreground, 0.55)
                         font.family: Style.font.family

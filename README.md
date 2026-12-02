@@ -16,9 +16,10 @@ bar icon (gear) -> panel
   Monitor
   HDR      [ Auto ] [ HDR ] [ SDR ]
   Preset wide · XBGR2101010
+  Colour (SDR)  [ sRGB ] [ Wide ] [ DCI-P3 ] [ EDID ]
   Bit depth        [ 8-bit ] [ 10-bit ]
-  SDR white 1.30        [----------o----]
-  SDR saturation 1.15   [--------o------]
+  SDR white (HDR only) 1.30   [----------o----]
+  SDR saturation (HDR only) 1.15 [--------o------]
   ------------------------------
   Refresh rate
   Now 60 Hz at 3840x2160
@@ -39,9 +40,26 @@ bar icon (gear) -> panel
   mode under a live stream.
 - Rate buttons are limited to the rates the display offers *at the current
   resolution*; the rest are greyed out instead of silently doing nothing.
-- The HDR choice is remembered in `~/.local/state/osetty/state.json`. Hyprland
-  reports the resolved preset, so `auto` at 8 bpc reads back as `srgb`; without
-  remembering the choice a later bit-depth change would turn auto into plain sRGB.
+- The HDR choice and the SDR gamut are remembered in
+  `~/.local/state/osetty/state.json`. Hyprland reports the resolved preset, so
+  `auto` at 8 bpc reads back as `srgb`; without remembering the choice a later
+  bit-depth change would turn auto into plain sRGB.
+
+## HDR-only sliders, and SDR colour
+
+`sdrsaturation` and `sdrbrightness` are not SDR settings. They scale **untagged
+SDR surfaces onto a PQ output**; the shader is `saturate(pixColor, dstxyz,
+sdrSaturation)` and `dstxyz` is the HDR target. On an SDR output there is no
+mapping step, so they are inert — measured identical to three decimal places on
+an SDR output with the value at 1.0 and at 2.0. They are therefore labelled
+"(HDR only)" and disabled unless the live preset is `hdr`/`hdredid`.
+
+Hyprland has no SDR saturation option at all (`hyprctl getoption
+render:sdr_saturation` → no such option; the only saturation key anywhere is
+`sdrsaturation`). The SDR colour control is the gamut, which is the **Colour
+(SDR)** row: `srgb` (accurate), `wide` (BT.2020 primaries, the saturated look),
+`dcip3`, `edid`. Picking one sets `cm` to it, which is an SDR output with those
+primaries. `wide` is what `cm = "auto"` resolves to at 10 bpc.
 
 ## Runtime only
 
@@ -73,6 +91,7 @@ panel should be loadable on demand:
 omarchy-shell h1st0ry3d.osetty.actions hdrAuto
 omarchy-shell h1st0ry3d.osetty.actions hdrOn
 omarchy-shell h1st0ry3d.osetty.actions hdrOff
+omarchy-shell h1st0ry3d.osetty.actions gamut wide
 omarchy-shell h1st0ry3d.osetty.actions bitDepth 10
 omarchy-shell h1st0ry3d.osetty.actions refreshRate 60
 omarchy-shell h1st0ry3d.osetty.actions vrr
