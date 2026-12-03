@@ -133,48 +133,6 @@ omarchy-shell h1st0ry3d.osetty.actions panel
 `panel` toggles the popup from a keybinding; the shell's own `shell summon` path
 only reaches first-party bar widgets.
 
-
-## Per-app SDR (`tools/osetty-hdr-guard`)
-
-Hyprland has no per-window colour space: `cm` belongs to the output rule, and the
-only window-rule property that mentions HDR is `no_auto_hdr`, which is inert while
-the output is pinned to `cm = "hdr"`. So the only way to give one app SDR on an HDR
-desktop is to move the output.
-
-`osetty-hdr-guard` does that: while a listed app is **fullscreen** the monitor goes
-to `cm = "srgb"`, and when the window leaves fullscreen the HDR rule is put back
-with the SDR white/saturation it captured on the way out. Expect a short blink at
-each transition — a `cm` change re-modesets the output.
-
-```bash
-install -Dm755 tools/osetty-hdr-guard ~/.local/bin/osetty-hdr-guard
-$EDITOR ~/.config/osetty/hdr-exclude.txt          # one class regex per line
-systemctl --user enable --now osetty-hdr-guard.service
-```
-
-`~/.config/osetty/hdr-exclude.txt`:
-
-```text
-# find a class with: hyprctl clients -j | jq -r '.[] | "\(.class)  \(.title)"'
-^(steam_app_.*)$
-mpv
-```
-
-Other modes:
-
-```bash
-osetty-hdr-guard --status     # current mode and the exclude list
-osetty-hdr-guard --once       # evaluate once (used by the tests)
-osetty-hdr-guard --restore    # put HDR back if it was left on SDR
-```
-
-It reads the compositor instead of a saved mode, so it is idempotent, recovers on
-restart, and restores HDR when the app closes while still fullscreen.
-
-Note: Hyprland 0.56.2 on this machine accepts a connection on `.socket2.sock` and
-then delivers no events (measured: 0 bytes over focus changes with socat and with a
-raw socket), so the guard polls `hyprctl` twice a second instead.
-
 ## Adding another section
 
 Each section is a `PanelSectionHeader` plus rows in the one `Column` in
