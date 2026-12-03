@@ -433,6 +433,83 @@ Panel {
         root.rule({ bitdepth: bits })
     }
 
+    /*
+     * Saving writes one rule to ~/.config/hypr/osetty.lua, which monitors.lua
+     * requires last (pcall, so the file can be missing). The panel never rewrites
+     * monitors.lua itself: that file is the user's, chezmoi-managed and carrying
+     * other people's blocks.
+     */
+    readonly property string savePath: (Quickshell.env("HOME") || "") + "/.config/hypr/osetty.lua"
+    property string saveStatus: ""
+
+    function cmToSave() {
+        if (root.cmChoice === "auto") return "auto"
+        if (root.cmChoice === "hdr") return "hdr"
+        if (root.cmChoice === "sdr") return root.gamut
+        return root.cmPreset
+    }
+
+    // "preferred" unless the panel is on a mode the display does not prefer, so a
+    // saved file keeps following the display for the common case.
+    function modeToSave() {
+        var first = root.modes.length > 0 ? root.modes[0] : null
+        if (first && first.width === root.modeWidth && first.height === root.modeHeight
+                && first.hz === root.modeHz) {
+            return "preferred"
+        }
+        return root.modeWidth + "x" + root.modeHeight + "@" + root.modeHz
+    }
+
+    function saveSettings() {
+        if (!root.loaded || saveProcess.running) return
+        var text = "-- Written by Osetty's Save button. Re-applied on every Hyprland start.\n"
+            + "hl.monitor({\n"
+            + "  output = \"" + root.outputName + "\",\n"
+            + "  mode = \"" + root.modeToSave() + "\",\n"
+            + "  position = \"" + root.modeX + "x" + root.modeY + "\",\n"
+            + "  scale = " + root.modeScale + ",\n"
+            + "  bitdepth = " + root.bitDepth + ",\n"
+            + "  cm = \"" + root.cmToSave() + "\",\n"
+            + "  sdrbrightness = " + Number(root.sdrBrightness).toFixed(2) + ",\n"
+            + "  sdrsaturation = " + Number(root.sdrSaturation).toFixed(2) + ",\n"
+            + "  vrr = " + (root.vrrOn ? 1 : 0) + ",\n"
+            + "})\n"
+        var dir = root.savePath.replace(/\/[^/]*$/, "")
+        // The body has no single quotes, so a quoted heredoc is safe.
+        var script = "mkdir -p '" + dir + "' && cat > '" + root.savePath + "' <<'OSETTY_EOF'\n"
+            + text + "OSETTY_EOF\n"
+        saveProcess.command = ["bash", "-c", script]
+        saveProcess.running = true
+    }
+
+    Process {
+        id: saveProcess
+        running: false
+        property string failure: ""
+        stdout: StdioCollector { waitForEnd: true }
+        stderr: StdioCollector {
+            waitForEnd: true
+            onStreamFinished: saveProcess.failure = String(text || "").trim()
+        }
+        onExited: function(code) {
+            if (code === 0) {
+                root.saveStatus = "Saved to ~/.config/hypr/osetty.lua"
+                root.problem = ""
+            } else {
+                root.saveStatus = ""
+                root.problem = "Could not save: " + saveProcess.failure
+            }
+            saveStatusTimer.restart()
+        }
+    }
+
+    Timer {
+        id: saveStatusTimer
+        interval: 4000
+        repeat: false
+        onTriggered: root.saveStatus = ""
+    }
+
     function setResolution(width, height) {
         var hz = root.rateForSize(width, height)
         if (hz === 0) return
@@ -493,6 +570,7 @@ Panel {
         }
         function vrr(): void { root.toggleVrr() }
         function refresh(): void { root.refresh() }
+        function save(): void { root.saveSettings() }
         // The shell's own summon path only reaches first-party bar widgets, so the
         // panel is also reachable from here for keys and scripts.
         function panel(): void { root.toggle() }
@@ -569,6 +647,28 @@ Panel {
                                 font.pixelSize: Style.font.displayLarge
                             }
                         }
+                        trailingControl: Component {
+                            Button {
+                                // U+F0C7 is fa-floppy-o: save to the Hyprland config.
+                                iconText: "\uf0c7"
+                                bordered: true
+                                enabled: root.loaded && !root.busy
+                                tooltipText: "Save to ~/.config/hypr/osetty.lua so it "
+                                    + "survives a reboot"
+                                onClicked: root.saveSettings()
+                            }
+                        }
+                    }
+
+                    Text {
+                        width: parent.width
+                        visible: root.saveStatus !== ""
+                        text: root.saveStatus
+                        textFormat: Text.PlainText
+                        color: Util.alpha(Color.foreground, 0.7)
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                        wrapMode: Text.WordWrap
                     }
 
                     Text {
@@ -929,9 +1029,10 @@ Panel {
 
                     Text {
                         width: parent.width
-                        text: "These changes live until the next hyprctl reload or "
-                            + "compositor restart, which re-applies ~/.config/hypr/monitors.lua. "
-                            + "Edit that file to keep a setting."
+                        text: "Changes apply straight away but live only until the next "
+                            + "hyprctl reload or restart, which re-applies the config. The save "
+                            + "button in the header writes them to ~/.config/hypr/osetty.lua, "
+                            + "which monitors.lua loads last."
                         textFormat: Text.PlainText
                         color: Util.alpha(Color.foreground, 0.55)
                         font.family: Style.font.family

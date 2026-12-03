@@ -10,7 +10,7 @@ session.
 
 ```
 bar icon (gear) -> panel
-  Osetty
+  Osetty                    [save]
   3840x2160@60 · HDR auto · 10-bit
   ------------------------------
   Monitor
@@ -91,10 +91,49 @@ Practical split: **HDR** for the desktop (the saturated look), **SDR** for
 fullscreen games that go flat when tonemapped into an HDR output. Both are one
 button in the panel.
 
-## Runtime only
+## Saving
 
-A change lives until the next `hyprctl reload` or compositor restart, which
-re-applies `~/.config/hypr/monitors.lua`. Keep a setting by editing that file.
+A change applies straight away but lives only until the next `hyprctl reload` or
+restart, which re-applies the config. The floppy button in the panel header (or
+`actions save`) writes the current settings to:
+
+```text
+~/.config/hypr/osetty.lua
+```
+
+`monitors.lua` loads that file last, and only once:
+
+```lua
+-- Osetty's saved settings (~/.config/hypr/osetty.lua, written by its Save
+-- button). Loaded last so a saved rule wins over the defaults above. Missing
+-- file is fine: pcall keeps the config valid until the first save.
+pcall(require, "hypr.osetty")
+```
+
+The panel never rewrites `monitors.lua`: that file is the user's, chezmoi-managed
+and carries other people's blocks (ostreamy's STREAM park, for one). Adding the
+`pcall` line once is the only edit it needs.
+
+Saved rule:
+
+```lua
+hl.monitor({
+  output = "HDMI-A-1",
+  mode = "preferred",
+  position = "0x0",
+  scale = 1.25,
+  bitdepth = 10,
+  cm = "hdr",
+  sdrbrightness = 1.30,
+  sdrsaturation = 1.35,
+  vrr = 0,
+})
+```
+
+`mode` is written as `"preferred"` while the panel is on the display's preferred
+mode, so the file keeps following the display; a resolution picked in the panel
+that is not preferred is written out explicitly. Verified: change anything, do
+not save, run `hyprctl reload` — the saved values come back.
 
 ## Requires
 
@@ -125,6 +164,7 @@ omarchy-shell h1st0ry3d.osetty.actions gamut wide
 omarchy-shell h1st0ry3d.osetty.actions bitDepth 10
 omarchy-shell h1st0ry3d.osetty.actions refreshRate 60
 omarchy-shell h1st0ry3d.osetty.actions resolution 2560 1440
+omarchy-shell h1st0ry3d.osetty.actions save
 omarchy-shell h1st0ry3d.osetty.actions vrr
 omarchy-shell h1st0ry3d.osetty.actions refresh
 omarchy-shell h1st0ry3d.osetty.actions panel
