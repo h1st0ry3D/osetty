@@ -65,8 +65,12 @@ Panel {
     // quietly turn auto into plain sRGB. The bar widget and the panel are two
     // copies with separate properties, so the choice lives in a small state
     // file and both copies read it.
+    // Remembered only to keep `auto` intact: Hyprland reports the resolved
+    // preset, so auto@8bpc reads back as `srgb`. It never decides what the panel
+    // shows — the compositor does. A choice that outlives a config change was
+    // lighting the HDR button while the output was SDR.
     property string cmChoice: ""
-    readonly property string selectedMode: root.cmChoice !== "" ? root.cmChoice : root.hdrMode
+    readonly property string selectedMode: root.hdrMode
 
     // The SDR gamut. `cm` is one field, so an SDR look is a preset too:
     // srgb (accurate), wide (BT.2020 primaries, the saturated one), dcip3,
@@ -87,7 +91,8 @@ Panel {
     }
     // sdrsaturation/sdrbrightness only exist in the SDR->HDR mapping, so they do
     // nothing on an SDR output and are disabled there instead of looking broken.
-    readonly property bool hdrActive: root.cmPreset === "hdr" || root.cmPreset === "hdredid"
+    readonly property bool hdrActive: root.cmPreset === "hdr"
+        || root.cmPreset === "hdredid"
 
     readonly property string stateDir: (Quickshell.env("HOME") || "") + "/.local/state/osetty"
     readonly property string stateFile: root.stateDir + "/state.json"
@@ -203,6 +208,7 @@ Panel {
         root.rates = root.ratesForMode(chosen.width, chosen.height)
         root.loaded = true
         root.problem = ""
+        root.syncChoice()
 
         // An IPC or click can arrive before the first read lands (a panel copy
         // starts empty). Replay that request against the state just read.
@@ -295,6 +301,19 @@ Panel {
      * rule that named only `cm` would drop mode, position, scale and VRR from
      * the display and move the desktop. Every field the panel knows is sent.
      */
+    // `auto` is the only preset whose text cannot be read back (8 bpc resolves to
+    // srgb, 10 bpc to wide), so it is kept while the display is on one of those.
+    // Everything else follows the compositor, so a config change or another
+    // client's rule immediately shows up as the truth in the panel.
+    function syncChoice() {
+        var live = root.hdrMode
+        if (live === "sdr" && root.cmChoice === "auto"
+                && (root.cmPreset === "srgb" || root.cmPreset === "wide")) {
+            return
+        }
+        if (root.cmChoice !== live) root.cmChoice = live
+    }
+
     function rule(overrides) {
         var o = overrides || {}
         // No state yet: remember what was asked and apply it once the read lands.

@@ -19,7 +19,7 @@ bar icon (gear) -> panel
   Colour (SDR)  [ sRGB ] [ Wide ] [ DCI-P3 ] [ EDID ]
   Bit depth        [ 8-bit ] [ 10-bit ]
   SDR white (HDR only) 1.30   [----------o----]
-  SDR saturation (HDR only) 1.15 [--------o------]
+  SDR saturation (HDR only) 1.35 [--------o------]
   ------------------------------
   Resolution
   [ 720p ] [ 1080p ] [ 1440p ] [ 4K ]
@@ -48,10 +48,12 @@ bar icon (gear) -> panel
   refresh rate when that size offers it, otherwise it takes the fastest rate the
   size has — a mode string with an unsupported rate is silently ignored by
   Hyprland.
-- The HDR choice and the SDR gamut are remembered in
-  `~/.local/state/osetty/state.json`. Hyprland reports the resolved preset, so
-  `auto` at 8 bpc reads back as `srgb`; without remembering the choice a later
-  bit-depth change would turn auto into plain sRGB.
+- What the panel shows is always the compositor: buttons and sliders follow
+  `colorManagementPreset` from `hyprctl monitors`, so a config change or another
+  client's rule is reflected immediately, and the SDR sliders are live the moment
+  the panel opens on an HDR output. The remembered choice in
+  `~/.local/state/osetty/state.json` exists only because `auto` cannot be read
+  back (auto@8 bpc resolves to `srgb`); it never decides what is highlighted.
 
 ## HDR-only sliders, and what the gamut row really is
 
