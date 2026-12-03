@@ -443,9 +443,9 @@ Panel {
     property string saveStatus: ""
 
     function cmToSave() {
+        // `auto` cannot be read back (it resolves to srgb at 8 bpc, wide at 10),
+        // so it is kept from the choice; everything else is saved as it runs.
         if (root.cmChoice === "auto") return "auto"
-        if (root.cmChoice === "hdr") return "hdr"
-        if (root.cmChoice === "sdr") return root.gamut
         return root.cmPreset
     }
 
@@ -604,7 +604,7 @@ Panel {
         // at zero height and grow late, and re-deriving the height right after
         // opening is the resize path that has aborted Qt Wayland before. The
         // sections scroll inside instead.
-        contentHeight: dropdown.fittedContentHeight(Style.space(880), Style.space(880))
+        contentHeight: dropdown.fittedContentHeight(Style.space(920), Style.space(920))
 
         PanelKeyCatcher {
             id: keyCatcher
@@ -809,7 +809,7 @@ Panel {
 
                     Text {
                         width: parent.width
-                        text: "Bit depth"
+                        text: "Bit depth (SDR and HDR)"
                         textFormat: Text.PlainText
                         color: Util.alpha(Color.foreground, 0.7)
                         font.family: Style.font.family
@@ -836,6 +836,22 @@ Panel {
                                 onClicked: root.setBitDepth(modelData)
                             }
                         }
+                    }
+
+                    Text {
+                        width: parent.width
+                        text: root.hdrActive && root.bitDepth === 8
+                            ? "8 bpc under HDR works, but leaves HDR little precision: "
+                              + "gradients band. 10 bpc is the usual choice here."
+                            : root.selectedMode === "auto"
+                              ? "auto follows the depth: 8 bpc resolves to sRGB, 10 bpc to "
+                                + "wide gamut."
+                              : "Independent of HDR: an SDR output runs at 8 or 10 bpc too."
+                        textFormat: Text.PlainText
+                        color: Util.alpha(Color.foreground, 0.55)
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                        wrapMode: Text.WordWrap
                     }
 
                     // -- SDR mapping, only meaningful while HDR is engaged

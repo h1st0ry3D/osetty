@@ -55,7 +55,20 @@ bar icon (gear) -> panel
   `~/.local/state/osetty/state.json` exists only because `auto` cannot be read
   back (auto@8 bpc resolves to `srgb`); it never decides what is highlighted.
 
-## HDR-only sliders, and what the gamut row really is
+## What is HDR-only, and what is not
+
+| control | applies to |
+|---|---|
+| `sdrsaturation`, `sdrbrightness` | HDR only — they map SDR content into the HDR image |
+| bit depth | both — measured: `cm=hdr` + 8 bpc gives `XRGB8888`+`hdr`, `cm=srgb` + 10 bpc gives `XBGR2101010`+`srgb` |
+| gamut row | SDR only, and a primaries conversion rather than a saturation boost |
+| resolution, refresh rate, VRR | both |
+
+Bit depth is not gated on HDR, because it is not an HDR setting: Hyprland runs
+either depth on either preset. The one real coupling is `cm = "auto"`, which
+resolves by depth — 8 bpc gives sRGB, 10 bpc gives wide gamut — so the panel says
+so under the row, and warns when HDR is running at 8 bpc (HDR keeps very little
+precision there and gradients band).
 
 `sdrsaturation` and `sdrbrightness` are not SDR settings. They scale **untagged
 SDR surfaces onto a PQ output**; the shader is `saturate(pixColor, dstxyz,
