@@ -32,6 +32,11 @@ Panel {
     // -- what the compositor reports ----------------------------------------
     property var outputs: []          // physical outputs only
     property string outputName: ""    // the one shown in the panel
+    // The display picked with the Display picker, shared by every copy of the
+    // panel (bar widget and popup) through the state file: each copy otherwise
+    // keeps its own choice, and a save could then write one display's values
+    // into another display's block.
+    property string selectedOutput: ""
     property int modeWidth: 0
     property int modeHeight: 0
     property int modeX: 0
@@ -223,7 +228,7 @@ Panel {
         // Fire-and-forget: the choice must survive the copy that handled the
         // click, and a Process object here would need per-copy state. Output
         // names carry no single quotes, so the quoted heredoc-safe string holds.
-        var payload = JSON.stringify({ "version": 2, "outputs": root.choiceMap })
+        var payload = JSON.stringify({ "version": 2, "outputs": root.choiceMap, "selected": root.selectedOutput })
         Quickshell.execDetached(["bash", "-c",
             "mkdir -p '" + root.stateDir + "' && printf '%s\\n' '" + payload + "' > '"
             + root.stateFile + "'"])
@@ -239,8 +244,10 @@ Panel {
                 var parsed = null
                 try { parsed = JSON.parse(String(text || "")) } catch (e) { parsed = null }
                 if (!parsed) return
-                if (parsed.version === 2 && parsed.outputs && typeof parsed.outputs === "object")
+                if (parsed.version === 2 && parsed.outputs && typeof parsed.outputs === "object") {
                     root.choiceMap = parsed.outputs
+                    if (typeof parsed.selected === "string") root.selectedOutput = parsed.selected
+                }
                 else if (typeof parsed.hdr === "string" || typeof parsed.gamut === "string")
                     // The one-record file of earlier versions: keep it as the
                     // fallback record until each display saves one of its own.
@@ -256,6 +263,7 @@ Panel {
                 root.applyChoice(root.outputName)
                 root.syncChoice()
             }
+            if (root.selectedOutput !== "") root.refresh()
             if (root.pendingAfterLoad === null) return
             var next = root.pendingAfterLoad
             root.pendingAfterLoad = null
@@ -305,17 +313,26 @@ Panel {
             return
         }
 
+        // The picker's choice wins in every copy; a copy that has not read the
+        // state yet falls back to its own display, then to the focused one.
         var chosen = physical[0]
+        var wanted = root.selectedOutput !== "" ? root.selectedOutput
+            : (root.outputName !== "" ? root.outputName : "")
+        var found = false
         for (var i = 0; i < physical.length; i++) {
-            if (physical[i].name === root.outputName) chosen = physical[i]
+            if (wanted !== "" && physical[i].name === wanted) {
+                chosen = physical[i]
+                found = true
+            }
         }
-        if (!root.outputName || chosen.name !== root.outputName) {
+        if (!found && wanted === "") {
             for (var f = 0; f < physical.length; f++) {
                 if (physical[f].focused) chosen = physical[f]
             }
         }
 
         root.outputName = chosen.name
+        root.selectedOutput = chosen.name
         root.modeWidth = Number(chosen.width) || 0
         root.modeHeight = Number(chosen.height) || 0
         root.modeX = Number(chosen.x) || 0
@@ -498,8 +515,9 @@ Panel {
         var saturation = o.sdrsaturation !== undefined ? o.sdrsaturation : root.sdrSaturation
         var vrr = o.vrr !== undefined ? o.vrr : root.vrrOn
         // HDR-only fields, so they are named when HDR is chosen and left out of
-        // an SDR rule.
-        var hdrFields = root.hdrFields(cm)
+        // an SDR rule. `hdrDefaults` leaves them out in HDR too, for a reset to
+        // the compositor's own mapping.
+        var hdrFields = o.hdrDefaults ? "" : root.hdrFields(cm)
         var mode = o.mode !== undefined ? o.mode
             : root.modeWidth + "x" + root.modeHeight + "@" + root.modeHz
         var position = o.position !== undefined ? o.position
@@ -760,13 +778,31 @@ Panel {
         root.rule({})
     }
 
-    // Back to the system's own defaults for this display: no predefined values
-    // of this panel's. Its saved block and its remembered record are dropped and
-    // the config reloaded, so whatever Omarchy's monitor panel and Hyprland's
-    // defaults say applies again; the live values the panel shows are then read
-    // back from the compositor.
+    // Back to the system's own defaults for this display, split by mode.
+    //
+    // SDR: drop this display's saved block and remembered record, then reload,
+    // so Omarchy's monitor panel and Hyprland's defaults apply: no value of this
+    // panel's is used.
+    //
+    // HDR: same cleanup, but HDR has to be switched back on by hand, since a
+    // reload lands on SDR. The rule sent afterwards names only `cm = "hdr"` and
+    // the sliders at 1.00 and leaves the nits and metadata out, so the mapping
+    // is Hyprland's own default rather than any number from here.
+    property string resetTarget: ""
+
     function restoreDefaults() {
         if (!root.loaded) return
+        root.resetTarget = "sdr"
+        root.removeChoiceAndBlock()
+    }
+
+    function restoreHdrDefaults() {
+        if (!root.loaded) return
+        root.resetTarget = "hdr"
+        root.removeChoiceAndBlock()
+    }
+
+    function removeChoiceAndBlock() {
         root.withFreshOutputs(function() {
             if (!root.outputName) return
             var next = ({})
@@ -822,9 +858,25 @@ Panel {
         var dir = root.savePath.replace(/\/[^/]*$/, "")
         var script = "mkdir -p '" + dir + "' && cat > '" + root.savePath + "' <<'OSETTY_EOF'\n"
             + text + "OSETTY_EOF\n"
-        root.reloadAfterWrite = true
         saveProcess.command = ["bash", "-c", script]
         saveProcess.running = true
+    }
+
+    // HDR after a reset: the mapping on Hyprland's defaults. `hdrDefaults` keeps
+    // the nits and metadata fields out of the rule, so nothing here overrides
+    // the compositor's own values.
+    function applyHdrDefaultMapping() {
+        root.sdrBrightness = 1
+        root.sdrSaturation = 1
+        root.sdrMinLuminance = 0.2
+        root.sdrMaxLuminance = 80
+        root.maxLuminance = 0
+        root.maxAvgLuminance = 0
+        root.minLuminance = 0
+        root.gamut = "srgb"
+        root.cmChoice = "hdr"
+        root.cmPreset = "hdr"
+        root.rule({ cm: "hdr", sdrbrightness: 1, sdrsaturation: 1, hdrDefaults: true })
     }
 
     /*
@@ -1090,8 +1142,14 @@ Panel {
         }
         onExited: function(code) {
             if (code === 0) {
-                if (root.reloadAfterWrite) {
-                    root.reloadAfterWrite = false
+                if (root.resetTarget === "hdr") {
+                    root.resetTarget = ""
+                    root.saveStatus = "HDR mapping reset to Hyprland's defaults; "
+                        + "this display's saved block is gone"
+                    root.problem = ""
+                    root.applyHdrDefaultMapping()
+                } else if (root.resetTarget === "sdr") {
+                    root.resetTarget = ""
                     root.saveStatus = "Reset " + root.outputName
                         + " to the system defaults; the saved block is gone"
                     root.problem = ""
@@ -1103,7 +1161,7 @@ Panel {
                     root.problem = ""
                 }
             } else {
-                root.reloadAfterWrite = false
+                root.resetTarget = ""
                 root.saveStatus = ""
                 root.problem = "Could not save: " + saveProcess.failure
             }
@@ -1111,7 +1169,6 @@ Panel {
         }
     }
 
-    property bool reloadAfterWrite: false
 
     // Re-apply the config: the display just removed falls back to Omarchy's
     // monitor settings and Hyprland's defaults, with no values from this panel.
@@ -1153,6 +1210,8 @@ Panel {
 
     function selectOutput(name) {
         root.outputName = String(name)
+        root.selectedOutput = String(name)
+        root.saveState()
         root.refresh()
     }
 
@@ -1182,6 +1241,7 @@ Panel {
         function hdrOn(): void { root.setHdr("hdr") }
         function hdrOff(): void { root.setHdr("sdr") }
         function restoreDefaults(): void { root.restoreDefaults() }
+        function restoreHdrDefaults(): void { root.restoreHdrDefaults() }
         function hdrPrimaries(name: string): void { root.setHdrPrimaries(name) }
         function sdrWhiteLevel(nits: int): void { root.setSdrWhiteLevel(nits) }
         // Pick a display without the picker: same as its button.
@@ -1638,13 +1698,27 @@ Panel {
 
                     Button {
                         width: parent.width
+                        visible: !root.hdrActive
                         bordered: true
                         enabled: root.loaded && !root.busy
-                        text: "Restore default settings"
-                        tooltipText: "Drops this display's saved Osetty settings and reloads, so "
-                            + "the system's own defaults apply again: Omarchy's monitor panel and "
+                        text: "Restore SDR default settings"
+                        tooltipText: "Drops this display's saved Osetty settings and reloads, so the "
+                            + "system's own SDR defaults apply again: Omarchy's monitor panel and "
                             + "Hyprland. No values of this panel's are used"
                         onClicked: root.restoreDefaults()
+                    }
+
+                    Button {
+                        width: parent.width
+                        visible: root.hdrActive
+                        bordered: true
+                        enabled: root.loaded && !root.busy
+                        text: "Restore HDR default settings"
+                        tooltipText: "Drops this display's saved Osetty settings and puts HDR on "
+                            + "Hyprland's own SDR-to-HDR defaults: white and saturation at 1.00, "
+                            + "80 nit SDR white, no metadata overrides. No values of this "
+                            + "panel's are used"
+                        onClicked: root.restoreHdrDefaults()
                     }
 
                     Text {

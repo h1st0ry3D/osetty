@@ -230,11 +230,14 @@ more saturated from the compositor, and the gamut rows above only convert
 primaries. The saturation control for SDR is on the TV itself (Picture →
 Expert Settings → Color, and Color Space Settings Native vs Auto).
 
-The button under the sliders, **Restore default settings**, drops this
-display's saved block from `~/.config/hypr/osetty.lua` and its remembered
-record, then reloads, so the system's own defaults apply again: Omarchy's
-monitor panel and Hyprland, with no values predefined by this panel. Other
-displays' blocks are kept.
+Restore defaults is split by mode. **Restore SDR default settings** (shown in
+SDR) drops this display's saved block and remembered record, then reloads, so
+Omarchy's monitor panel and Hyprland's defaults apply: no value of this panel's
+is used. **Restore HDR default settings** (shown in HDR) does the same cleanup
+but keeps HDR on, sending only `cm = "hdr"` with the sliders at `1.00` and no
+nits or metadata fields, so the SDR-to-HDR mapping is Hyprland's own default
+(80 nit white, 0.2 nit black, no display overrides) rather than any number from
+here. Other displays' blocks are kept in both cases.
 
 - `sdr_min_luminance` and `sdr_max_luminance` are where SDR black and white
   land in nits. Set the white level here, and leave `sdrbrightness` at `1.00`:
@@ -279,6 +282,7 @@ omarchy-shell h1st0ry3d.osetty.actions hdrAuto
 omarchy-shell h1st0ry3d.osetty.actions hdrOn
 omarchy-shell h1st0ry3d.osetty.actions hdrOff
 omarchy-shell h1st0ry3d.osetty.actions restoreDefaults
+omarchy-shell h1st0ry3d.osetty.actions restoreHdrDefaults
 omarchy-shell h1st0ry3d.osetty.actions hdrPrimaries hdredid
 omarchy-shell h1st0ry3d.osetty.actions sdrWhiteLevel 300
 omarchy-shell h1st0ry3d.osetty.actions gamut dp3
