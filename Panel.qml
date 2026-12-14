@@ -63,6 +63,11 @@ Panel {
     property int maxAvgLuminance: 300
     property real minLuminance: 0.06
     property bool vrrOn: false
+    // Two displays: mirror, or extend with this display on one side of the
+    // other. Mirrored is the default; the live session decides what the panel
+    // shows as soon as it is read.
+    property string displayMode: "mirror"
+    property string arrangement: "left"
     property var rates: []            // refresh rates offered at this resolution
     property bool loaded: false
     property string problem: ""
@@ -329,6 +334,24 @@ Panel {
             if (Number(chosen.sdrMinLuminance) > 0) root.sdrMinLuminance = Number(chosen.sdrMinLuminance)
         }
         root.vrrOn = chosen.vrr === true
+        // Mirror or extend, from what the compositor is doing. The display the
+        // panel shows is the primary: it is the one the other display mirrors.
+        var otherLive = null
+        for (var j = 0; j < physical.length; j++) {
+            if (physical[j].name !== chosen.name) {
+                otherLive = physical[j]
+                break
+            }
+        }
+        var chosenMirrors = String(chosen.mirrorOf || "none") !== "none"
+        // hyprctl reports the mirror source as a monitor id, not a name.
+        var otherMirrors = otherLive && String(otherLive.mirrorOf || "none") === String(chosen.id)
+        if (chosenMirrors || otherMirrors) {
+            root.displayMode = "mirror"
+        } else if (otherLive) {
+            root.displayMode = "extend"
+            root.arrangement = Number(chosen.x) <= Number(otherLive.x) ? "left" : "right"
+        }
         root.modes = root.modesFor(chosen)
         root.rates = root.ratesForMode(chosen.width, chosen.height)
         root.loaded = true
@@ -413,7 +436,7 @@ Panel {
     Process {
         id: monitorsProcess
         running: false
-        command: ["hyprctl", "monitors", "-j"]
+        command: ["hyprctl", "monitors", "all", "-j"]
         stdout: StdioCollector {
             waitForEnd: true
             onStreamFinished: root.ingest(String(text || ""))
@@ -479,10 +502,15 @@ Panel {
         var hdrFields = root.hdrFields(cm)
         var mode = o.mode !== undefined ? o.mode
             : root.modeWidth + "x" + root.modeHeight + "@" + root.modeHz
+        var position = o.position !== undefined ? o.position
+            : root.modeX + "x" + root.modeY
+        // `mirror` names the display this one mirrors; empty clears it, which is
+        // what extended mode needs after a mirrored session.
+        var mirror = o.mirror !== undefined ? String(o.mirror) : ""
 
         var expr = 'hl.monitor({ output = "' + root.escapeOutput(root.outputName)
             + '", mode = "' + mode
-            + '", position = "' + root.modeX + "x" + root.modeY
+            + '", position = "' + position
             + '", scale = ' + root.modeScale
             + ', bitdepth = ' + bit
             + ', cm = "' + cm + '"'
@@ -490,6 +518,7 @@ Panel {
             + ', sdrsaturation = ' + Number(saturation).toFixed(2)
             + ', vrr = ' + (vrr ? 1 : 0)
             + ', sdr_eotf = "' + root.sdrEotf + '"'
+            + ', mirror = "' + root.escapeOutput(mirror) + '"'
             + hdrFields
             + ' })'
 
@@ -499,6 +528,129 @@ Panel {
         }
         applyProcess.command = ["hyprctl", "eval", expr]
         applyProcess.running = true
+    }
+
+    // The other physical display, for mirror and arrangement.
+    function otherOutput() {
+        for (var i = 0; i < root.outputs.length; i++) {
+            if (root.outputs[i].name !== root.outputName) return root.outputs[i]
+        }
+        return null
+    }
+
+    // Mirror and arrangement need the current geometry, and the panel only
+    // polls its list while it is open: fetch a fresh list, then run `then`.
+    property var pendingAfterOutputs: null
+
+    function withFreshOutputs(then) {
+        root.pendingAfterOutputs = then
+        if (outputsProcess.running) return
+        outputsProcess.running = true
+    }
+
+    Process {
+        id: outputsProcess
+        command: ["hyprctl", "monitors", "all", "-j"]
+        stdout: StdioCollector {
+            id: outputsText
+            waitForEnd: true
+        }
+        onExited: function(code) {
+            var list = []
+            try { list = JSON.parse(String(outputsText.text || "")) } catch (e) { list = [] }
+            if (Array.isArray(list)) {
+                root.outputs = list.filter(function(m) {
+                    return m && m.name && !m.disabled && String(m.description || "") !== ""
+                })
+            }
+            var then = root.pendingAfterOutputs
+            root.pendingAfterOutputs = null
+            if (then) then()
+        }
+    }
+
+    // hyprctl reports `mirrorOf` as a monitor id ("0") or "none"; a saved rule
+    // wants the name. An id that matches no connected display is dropped rather
+    // than written.
+    function mirrorName(value) {
+        var v = String(value === undefined || value === null ? "" : value)
+        if (v === "" || v === "none") return ""
+        for (var i = 0; i < root.outputs.length; i++) {
+            if (String(root.outputs[i].id) === v) return root.outputs[i].name
+        }
+        return ""
+    }
+
+    readonly property bool canArrange: root.outputs.length > 1
+
+    // The same rule for the display the panel is not showing: its live fields,
+    // with only position and mirror overridden.
+    function applyOther(overrides) {
+        var other = root.otherOutput()
+        if (!other) return
+        var o = overrides || {}
+        var rec = root.ownChoiceFor(other.name)
+        var eotf = typeof rec.eotf === "string" ? rec.eotf : "default"
+        var mirror = o.mirror !== undefined ? String(o.mirror)
+            : root.mirrorName(other.mirrorOf)
+        var position = o.position !== undefined ? o.position
+            : (Number(other.x) || 0) + "x" + (Number(other.y) || 0)
+        var expr = 'hl.monitor({ output = "' + root.escapeOutput(other.name)
+            + '", mode = "' + root.modeStringFor(other)
+            + '", position = "' + position
+            + '", scale = ' + (Number(other.scale) || 1)
+            + ', bitdepth = ' + (String(other.currentFormat || "").indexOf("2101010") >= 0 ? 10 : 8)
+            + ', cm = "' + String(other.colorManagementPreset || "srgb") + '"'
+            + ', sdrbrightness = ' + (Number(other.sdrBrightness) || 1).toFixed(2)
+            + ', sdrsaturation = ' + (Number(other.sdrSaturation) || 1).toFixed(2)
+            + ', vrr = ' + (other.vrr === true ? 1 : 0)
+            + ', sdr_eotf = "' + eotf + '"'
+            + ', mirror = "' + root.escapeOutput(mirror) + '"'
+            + ' })'
+        if (applyProcess.running) {
+            pendingExpr = expr
+            return
+        }
+        applyProcess.command = ["hyprctl", "eval", expr]
+        applyProcess.running = true
+    }
+
+    // Mirror: this display stays as it is and the other one mirrors it. Extend:
+    // side by side, this display as the primary on the chosen side.
+    function setDisplayMode(mode) {
+        root.withFreshOutputs(function() {
+            if (root.outputs.length < 2) return
+            if (mode === "mirror") {
+                root.displayMode = "mirror"
+                root.rule({ mirror: "" })
+                root.applyOther({ mirror: root.outputName })
+            } else {
+                root.applyArrangement(root.arrangement)
+            }
+        })
+    }
+
+    function setArrangement(side) {
+        if (side !== "left" && side !== "right") return
+        root.arrangement = side
+        root.withFreshOutputs(function() {
+            if (root.outputs.length < 2 || root.displayMode !== "extend") return
+            root.applyArrangement(side)
+        })
+    }
+
+    // Logical widths, since a position is in logical pixels after the scale.
+    function applyArrangement(side) {
+        var other = root.otherOutput()
+        if (!other) return
+        root.displayMode = "extend"
+        root.arrangement = side
+        var mineWidth = Math.round(root.modeWidth / (root.modeScale || 1))
+        var otherWidth = Math.round(Number(other.width) / (Number(other.scale) || 1))
+        var minePosition = side === "left" ? "0x0" : otherWidth + "x0"
+        var otherPosition = side === "left" ? mineWidth + "x0" : "0x0"
+        root.rule({ mirror: "", position: minePosition })
+        root.applyOther({ mirror: "", position: otherPosition })
     }
 
     property string pendingExpr: ""
@@ -608,33 +760,71 @@ Panel {
         root.rule({})
     }
 
-    // This TV's measured best settings for the mode it is in (see the defaults
-    // above). In HDR: HDR on (BT.2020), both sliders back at 1.00, SDR white
-    // at its 250 nit level and the display told its real 310/300/0.06 nit
-    // levels. In SDR: stay in SDR on sRGB -- this set's default SDR look --
-    // with the sliders and the HDR values reset behind it, ready for the
-    // next switch to HDR.
-    function restoreBestSettings() {
+    // Back to the system's own defaults for this display: no predefined values
+    // of this panel's. Its saved block and its remembered record are dropped and
+    // the config reloaded, so whatever Omarchy's monitor panel and Hyprland's
+    // defaults say applies again; the live values the panel shows are then read
+    // back from the compositor.
+    function restoreDefaults() {
+        if (!root.loaded) return
+        root.withFreshOutputs(function() {
+            if (!root.outputName) return
+            var next = ({})
+            for (var k in root.choiceMap) {
+                if (k !== root.outputName) next[k] = root.choiceMap[k]
+            }
+            root.choiceMap = next
+            root.saveState()
+            resetRead.running = true
+        })
+    }
+
+    // The panel's own properties, back to untouched defaults, for the display
+    // that no longer has a record of its own.
+    function clearPanelChoice() {
+        root.cmChoice = ""
+        root.gamut = "srgb"
+        root.sdrEotf = "default"
         root.sdrBrightness = 1
         root.sdrSaturation = 1
-        root.sdrEotf = "default"
         root.sdrMinLuminance = 0.005
         root.sdrMaxLuminance = 250
-        root.maxLuminance = 310
-        root.maxAvgLuminance = 300
-        root.minLuminance = 0.06
-        if (root.hdrActive) {
-            root.cmChoice = "hdr"
-            root.cmPreset = "hdr"
-            root.rememberChoice()
-            root.rule({ cm: "hdr", sdrbrightness: 1, sdrsaturation: 1 })
-        } else {
-            root.gamut = "srgb"
-            root.cmChoice = "sdr"
-            root.cmPreset = "srgb"
-            root.rememberChoice()
-            root.rule({ cm: "srgb", sdrbrightness: 1, sdrsaturation: 1 })
+        root.maxLuminance = 0
+        root.maxAvgLuminance = 0
+        root.minLuminance = 0
+        root.choiceAppliedFor = ""
+    }
+
+    Process {
+        id: resetRead
+        running: false
+        command: ["cat", root.savePath]
+        stdout: StdioCollector {
+            id: resetFile
+            waitForEnd: true
         }
+        onExited: function(code) {
+            root.writeDefaults(code === 0 ? String(resetFile.text || "") : "")
+        }
+    }
+
+    // Write the file without this display's block, keeping every other block,
+    // then reload so the system's defaults apply to it again.
+    function writeDefaults(existingText) {
+        var kept = []
+        var blocks = root.preservedBlocks(existingText)
+        for (var name in blocks) {
+            if (name !== root.outputName) kept.push(blocks[name])
+        }
+        var text = "-- Written by Osetty's Save button: one rule per display, re-applied on\n"
+            + "-- every Hyprland start. Saving keeps the other displays' blocks.\n"
+        if (kept.length > 0) text += "\n" + kept.join("\n\n") + "\n"
+        var dir = root.savePath.replace(/\/[^/]*$/, "")
+        var script = "mkdir -p '" + dir + "' && cat > '" + root.savePath + "' <<'OSETTY_EOF'\n"
+            + text + "OSETTY_EOF\n"
+        root.reloadAfterWrite = true
+        saveProcess.command = ["bash", "-c", script]
+        saveProcess.running = true
     }
 
     /*
@@ -720,6 +910,16 @@ Panel {
             "vrr = " + (root.vrrOn ? 1 : 0),
             "sdr_eotf = \"" + root.sdrEotf + "\""
         ]
+        // Only when this display is the one mirroring another; the usual mirror
+        // setup keeps this display as the source and marks the other instead.
+        if (root.displayMode === "mirror") {
+            for (var i = 0; i < root.outputs.length; i++) {
+                if (root.outputs[i].name !== root.outputName) continue
+                var source = root.mirrorName(root.outputs[i].mirrorOf)
+                if (source !== "")
+                    fields.push("mirror = \"" + root.escapeOutput(source) + "\"")
+            }
+        }
         return root.ruleBlock(fields.concat(root.hdrFieldLines(cm, cal)))
     }
 
@@ -752,6 +952,10 @@ Panel {
             "vrr = " + (monitor.vrr === true ? 1 : 0),
             "sdr_eotf = \"" + eotf + "\""
         ]
+        // A display that mirrors this one keeps doing so after a reload.
+        var mirrored = root.mirrorName(monitor.mirrorOf)
+        if (mirrored !== "")
+            fields.push("mirror = \"" + root.escapeOutput(mirrored) + "\"")
         return root.ruleBlock(fields.concat(root.hdrFieldLines(cm, cal)))
     }
 
@@ -833,14 +1037,45 @@ Panel {
     Process {
         id: readSaveProcess
         running: false
-        command: ["cat", root.savePath]
+        // The file and the live monitor list in one run: the other displays'
+        // blocks are built from what is actually running now, with no separate
+        // poll that could be stale or land on another copy of the widget.
+        command: ["bash", "-c",
+            "cat '" + root.savePath + "' 2>/dev/null; printf '\\n__OSETTY_MONITORS__\\n'; hyprctl monitors all -j"]
         stdout: StdioCollector {
-            id: savedFile
+            id: savedState
             waitForEnd: true
         }
         onExited: function(code) {
-            // A missing file is the first save: nothing to keep.
-            root.writeSettings(code === 0 ? String(savedFile.text || "") : "")
+            var marker = "__OSETTY_MONITORS__"
+            var text = String(savedState.text || "")
+            var split = text.indexOf(marker)
+            var fileText = split >= 0 ? text.substring(0, split) : text
+            var monitorsText = split >= 0 ? text.substring(split + marker.length) : ""
+            var list = []
+            try { list = JSON.parse(monitorsText) } catch (e) { list = [] }
+            if (Array.isArray(list) && list.length > 0) {
+                root.outputs = list.filter(function(m) {
+                    return m && m.name && !m.disabled && String(m.description || "") !== ""
+                })
+                // The panel's display as it really is, so its saved position,
+                // scale and mode match the session after a mirror or arrangement.
+                for (var i = 0; i < list.length; i++) {
+                    var m = list[i]
+                    if (m && m.name === root.outputName) {
+                        root.modeWidth = Number(m.width) || root.modeWidth
+                        root.modeHeight = Number(m.height) || root.modeHeight
+                        root.modeX = Number(m.x) || 0
+                        root.modeY = Number(m.y) || 0
+                        root.modeScale = Number(m.scale) || root.modeScale
+                        root.modeHz = Math.round(Number(m.refreshRate) || root.modeHz)
+                        root.cmPreset = String(m.colorManagementPreset || root.cmPreset)
+                        root.pixelFormat = String(m.currentFormat || root.pixelFormat)
+                        root.vrrOn = m.vrr === true
+                    }
+                }
+            }
+            root.writeSettings(fileText)
         }
     }
 
@@ -855,14 +1090,37 @@ Panel {
         }
         onExited: function(code) {
             if (code === 0) {
-                root.saveStatus = "Saved " + root.outputs.length + " display"
-                    + (root.outputs.length === 1 ? "" : "s") + " to ~/.config/hypr/osetty.lua"
-                root.problem = ""
+                if (root.reloadAfterWrite) {
+                    root.reloadAfterWrite = false
+                    root.saveStatus = "Reset " + root.outputName
+                        + " to the system defaults; the saved block is gone"
+                    root.problem = ""
+                    root.clearPanelChoice()
+                    reloadProcess.running = true
+                } else {
+                    root.saveStatus = "Saved " + root.outputs.length + " display"
+                        + (root.outputs.length === 1 ? "" : "s") + " to ~/.config/hypr/osetty.lua"
+                    root.problem = ""
+                }
             } else {
+                root.reloadAfterWrite = false
                 root.saveStatus = ""
                 root.problem = "Could not save: " + saveProcess.failure
             }
             saveStatusTimer.restart()
+        }
+    }
+
+    property bool reloadAfterWrite: false
+
+    // Re-apply the config: the display just removed falls back to Omarchy's
+    // monitor settings and Hyprland's defaults, with no values from this panel.
+    Process {
+        id: reloadProcess
+        running: false
+        command: ["hyprctl", "reload"]
+        onExited: function(code) {
+            root.refresh()
         }
     }
 
@@ -923,11 +1181,14 @@ Panel {
         function hdrAuto(): void { root.setHdr("auto") }
         function hdrOn(): void { root.setHdr("hdr") }
         function hdrOff(): void { root.setHdr("sdr") }
-        function restoreBest(): void { root.restoreBestSettings() }
+        function restoreDefaults(): void { root.restoreDefaults() }
         function hdrPrimaries(name: string): void { root.setHdrPrimaries(name) }
         function sdrWhiteLevel(nits: int): void { root.setSdrWhiteLevel(nits) }
         // Pick a display without the picker: same as its button.
         function select(name: string): void { root.selectOutput(name) }
+        function mirrorDisplays(): void { root.setDisplayMode("mirror") }
+        function extendDisplays(): void { root.setDisplayMode("extend") }
+        function arrange(side: string): void { root.setArrangement(side) }
         function gamut(name: string): void {
             if (["srgb", "wide", "dcip3", "dp3", "adobe", "edid"].indexOf(name) >= 0) root.setGamut(name)
         }
@@ -1379,13 +1640,11 @@ Panel {
                         width: parent.width
                         bordered: true
                         enabled: root.loaded && !root.busy
-                        text: "Restore this TV's best settings"
-                        tooltipText: root.hdrActive
-                            ? "Samsung GQ32Q50R HDR best: BT.2020, SDR white and saturation "
-                              + "back to 1.00, white level at 250 nits, TV told 310/300/0.06 nits"
-                            : "Samsung GQ32Q50R SDR best: sRGB, staying in SDR, with the "
-                              + "HDR sliders and values reset behind it"
-                        onClicked: root.restoreBestSettings()
+                        text: "Restore default settings"
+                        tooltipText: "Drops this display's saved Osetty settings and reloads, so "
+                            + "the system's own defaults apply again: Omarchy's monitor panel and "
+                            + "Hyprland. No values of this panel's are used"
+                        onClicked: root.restoreDefaults()
                     }
 
                     Text {
@@ -1527,6 +1786,103 @@ Panel {
                         foreground: Color.foreground
                         fontFamily: Style.font.family
                         onClicked: root.toggleVrr()
+                    }
+
+                    // -- mirror or extend, only with a second display
+                    PanelSeparator {
+                        foreground: Color.foreground
+                        visible: root.canArrange
+                    }
+
+                    PanelSectionHeader {
+                        text: "Second display"
+                        visible: root.canArrange
+                        foreground: Color.foreground
+                        fontFamily: Style.font.family
+                    }
+
+                    Text {
+                        width: parent.width
+                        visible: root.canArrange
+                        text: "Mode"
+                        textFormat: Text.PlainText
+                        color: Util.alpha(Color.foreground, 0.7)
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                    }
+
+                    Row {
+                        width: parent.width
+                        visible: root.canArrange
+                        spacing: Style.space(6)
+                        readonly property real cellWidth: (width - spacing) / 2
+
+                        Repeater {
+                            model: [
+                                { mode: "mirror", label: "Mirror", tip: "The other display shows exactly this one. The default for a TV and a second screen" },
+                                { mode: "extend", label: "Extend", tip: "Side by side as one desktop, this display as the primary" }
+                            ]
+                            delegate: Button {
+                                required property var modelData
+                                width: parent.cellWidth
+                                bordered: true
+                                selected: root.loaded && root.displayMode === modelData.mode
+                                enabled: root.loaded && !root.busy
+                                text: modelData.label
+                                tooltipText: modelData.tip
+                                onClicked: root.setDisplayMode(modelData.mode)
+                            }
+                        }
+                    }
+
+                    // Arrangement only matters side by side; hidden while mirrored.
+                    Text {
+                        width: parent.width
+                        visible: root.canArrange && root.displayMode === "extend"
+                        text: "Primary display on"
+                        textFormat: Text.PlainText
+                        color: Util.alpha(Color.foreground, 0.7)
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                    }
+
+                    Row {
+                        width: parent.width
+                        visible: root.canArrange && root.displayMode === "extend"
+                        spacing: Style.space(6)
+                        readonly property real cellWidth: (width - spacing) / 2
+
+                        Repeater {
+                            model: [
+                                { side: "left", label: "Left", tip: "This display, the primary, on the left of the other" },
+                                { side: "right", label: "Right", tip: "This display, the primary, on the right of the other" }
+                            ]
+                            delegate: Button {
+                                required property var modelData
+                                width: parent.cellWidth
+                                bordered: true
+                                selected: root.loaded && root.arrangement === modelData.side
+                                enabled: root.loaded && !root.busy
+                                text: modelData.label
+                                tooltipText: modelData.tip
+                                onClicked: root.setArrangement(modelData.side)
+                            }
+                        }
+                    }
+
+                    Text {
+                        width: parent.width
+                        visible: root.canArrange
+                        text: root.displayMode === "mirror"
+                            ? "The other display mirrors this one, at this one's resolution. "
+                              + "Mirror is the default for a TV or a projector."
+                            : "Both displays are one desktop: this one, the primary, sits on the "
+                              + root.arrangement + " of the other, and each keeps its own resolution."
+                        textFormat: Text.PlainText
+                        color: Util.alpha(Color.foreground, 0.55)
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                        wrapMode: Text.WordWrap
                     }
 
                     Text {

@@ -134,6 +134,27 @@ Consequence: with two displays connected, use the Display picker at the top of
 the panel to switch to the other display before changing its settings; its own
 choices and calibration are loaded when you select it.
 
+## Mirror or extend
+
+With two displays, the **Second display** section under Refresh rate sets how
+they relate:
+
+- **Mirror** (the default) keeps this display as it is and makes the other one
+  mirror it, at this display's resolution. Saved as `mirror = "<this display>"`
+  in the other display's block.
+- **Extend** places them side by side as one desktop, this display as the
+  primary, with **Left** / **Right** choosing which side it sits on. Positions
+  are computed from the logical width of each display (mode width divided by
+  its scale), so mixed scales land flush instead of overlapping.
+
+Both apply at once and are written by Save. The state the panel shows is read
+back from the compositor each poll, so changing the layout with Hyprland or
+Omarchy's own monitor panel updates the buttons too.
+
+A caveat that matters for scripting: while one display mirrors another,
+`hyprctl monitors -j` lists only the source. The panel, Save and these actions
+all use `hyprctl monitors all -j` so the mirrored display stays visible.
+
 `monitors.lua` loads that file last, and only once:
 
 ```lua
@@ -209,12 +230,11 @@ more saturated from the compositor, and the gamut rows above only convert
 primaries. The saturation control for SDR is on the TV itself (Picture →
 Expert Settings → Color, and Color Space Settings Native vs Auto).
 
-The button under the sliders, **Restore this TV's best settings**, is
-mode-aware. In HDR it puts the calibrated values back: BT.2020, both sliders
-at `1.00`, white level at 250 nits, and the five fields above. In SDR it
-stays in SDR on sRGB, with the sliders and those values reset behind it for
-the next switch to HDR. Like every other change it applies at once and only
-survives a restart once saved with the floppy button.
+The button under the sliders, **Restore default settings**, drops this
+display's saved block from `~/.config/hypr/osetty.lua` and its remembered
+record, then reloads, so the system's own defaults apply again: Omarchy's
+monitor panel and Hyprland, with no values predefined by this panel. Other
+displays' blocks are kept.
 
 - `sdr_min_luminance` and `sdr_max_luminance` are where SDR black and white
   land in nits. Set the white level here, and leave `sdrbrightness` at `1.00`:
@@ -258,12 +278,15 @@ panel should be loadable on demand:
 omarchy-shell h1st0ry3d.osetty.actions hdrAuto
 omarchy-shell h1st0ry3d.osetty.actions hdrOn
 omarchy-shell h1st0ry3d.osetty.actions hdrOff
-omarchy-shell h1st0ry3d.osetty.actions restoreBest
+omarchy-shell h1st0ry3d.osetty.actions restoreDefaults
 omarchy-shell h1st0ry3d.osetty.actions hdrPrimaries hdredid
 omarchy-shell h1st0ry3d.osetty.actions sdrWhiteLevel 300
 omarchy-shell h1st0ry3d.osetty.actions gamut dp3
 omarchy-shell h1st0ry3d.osetty.actions sdrEotf gamma22
 omarchy-shell h1st0ry3d.osetty.actions select DP-1
+omarchy-shell h1st0ry3d.osetty.actions mirrorDisplays
+omarchy-shell h1st0ry3d.osetty.actions extendDisplays
+omarchy-shell h1st0ry3d.osetty.actions arrange right
 omarchy-shell h1st0ry3d.osetty.actions gamut wide
 omarchy-shell h1st0ry3d.osetty.actions bitDepth 10
 omarchy-shell h1st0ry3d.osetty.actions refreshRate 60
