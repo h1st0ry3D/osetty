@@ -553,8 +553,12 @@ Panel {
             + hdrFields
             + ' })'
 
+        root.sendRule(expr)
+    }
+
+    function sendRule(expr) {
         if (applyProcess.running) {
-            pendingExpr = expr
+            root.pendingExprs.push(expr)
             return
         }
         applyProcess.command = ["hyprctl", "eval", expr]
@@ -679,12 +683,7 @@ Panel {
             + ', sdr_eotf = "' + eotf + '"'
             + ', mirror = "' + root.escapeOutput(mirror) + '"'
             + ' })'
-        if (applyProcess.running) {
-            pendingExpr = expr
-            return
-        }
-        applyProcess.command = ["hyprctl", "eval", expr]
-        applyProcess.running = true
+        root.sendRule(expr)
     }
 
     function otherThan(name) {
@@ -735,6 +734,28 @@ Panel {
     }
 
     // Logical widths, since a position is in logical pixels after the scale.
+    function logicalWidthOf(monitor) {
+        return Math.round(Number(monitor.width) / (Number(monitor.scale) || 1))
+    }
+
+    function layoutsOverlap(a, b) {
+        if (!a || !b) return false
+        var a0 = Number(a.x) || 0, a1 = a0 + root.logicalWidthOf(a)
+        var b0 = Number(b.x) || 0, b1 = b0 + root.logicalWidthOf(b)
+        return a0 < b1 && b0 < a1
+    }
+
+    // A reset can leave the two displays on the same spot: the reset one falls
+    // back to automatic placement while the other keeps its explicit position,
+    // and Hyprland warns that they overlap. Only in that case is the layout put
+    // right (side by side, current mode); a valid layout is left untouched, so a
+    // reset never moves the other display.
+    function normalizeLayout() {
+        if (root.outputs.length < 2) return
+        if (!root.layoutsOverlap(root.outputs[0], root.outputs[1])) return
+        root.applyArrangement(root.arrangement)
+    }
+
     // Extended: the primary on the chosen side, the other display beside it.
     function applyArrangement(side) {
         var primary = root.primaryMonitor()
@@ -750,7 +771,10 @@ Panel {
         root.applyFor(other, { mirror: "", position: otherPosition })
     }
 
-    property string pendingExpr: ""
+    // Rules wait here when another is already running. Several registers can be
+    // queued at once (extend writes one rule per display), so this is a queue:
+    // a single slot silently dropped the first rule and left layouts overlapping.
+    property var pendingExprs: []
     property var deferredRule: null
     property bool stateChecked: false
     property var pendingAfterLoad: null
@@ -771,9 +795,8 @@ Panel {
             } else {
                 root.problem = ""
             }
-            if (root.pendingExpr !== "") {
-                var next = root.pendingExpr
-                root.pendingExpr = ""
+            if (root.pendingExprs.length > 0) {
+                var next = root.pendingExprs.shift()
                 applyProcess.command = ["hyprctl", "eval", next]
                 applyProcess.running = true
                 return
@@ -961,7 +984,11 @@ Panel {
                 connected[monitor.name] = true
                 continue
             }
-            kept.push(root.blockForOutput(monitor))
+            // A display that mirrored the one being reset would reload pointing
+            // at a display with no rule left, and share its position until then.
+            kept.push(root.mirrorName(monitor.mirrorOf) === root.outputName
+                ? root.blockForOutput(monitor, { "mirror": "" })
+                : root.blockForOutput(monitor))
             connected[monitor.name] = true
         }
         var preserved = root.preservedBlocks(existingText)
@@ -1095,7 +1122,8 @@ Panel {
     // back changes nothing. Its own record may only restore `auto`, which the
     // compositor cannot report back; it never switches the display to another
     // preset, because a save must not change a display the panel is not on.
-    function blockForOutput(monitor) {
+    function blockForOutput(monitor, overrides) {
+        var o = overrides || {}
         var rec = root.ownChoiceFor(monitor.name)
         var live = String(monitor.colorManagementPreset || "srgb")
         var cm = live
@@ -1120,8 +1148,8 @@ Panel {
             "vrr = " + (monitor.vrr === true ? 1 : 0),
             "sdr_eotf = \"" + eotf + "\""
         ]
-        // A display that mirrors this one keeps doing so after a reload.
-        var mirrored = root.mirrorName(monitor.mirrorOf)
+        // A display that mirrors another keeps doing so after a reload.
+        var mirrored = o.mirror !== undefined ? String(o.mirror) : root.mirrorName(monitor.mirrorOf)
         if (mirrored !== "")
             fields.push("mirror = \"" + root.escapeOutput(mirrored) + "\"")
         return root.ruleBlock(fields.concat(root.hdrFieldLines(cm, cal)))
@@ -1271,7 +1299,10 @@ Panel {
                     root.saveStatus = "HDR mapping reset to Hyprland's defaults; "
                         + "this display's saved block is gone"
                     root.problem = ""
-                    root.applyHdrDefaultMapping()
+                    // Reload first, so the file has settled, then put the HDR
+                    // mapping back; both after the compositor has applied them.
+                    root.resetAppliesHdr = true
+                    reloadProcess.running = true
                 } else if (root.resetTarget === "sdr") {
                     root.resetTarget = ""
                     root.saveStatus = "Reset " + root.outputName
@@ -1294,14 +1325,34 @@ Panel {
     }
 
 
+    property bool resetAppliesHdr: false
+
     // Re-apply the config: the display just removed falls back to Omarchy's
     // monitor settings and Hyprland's defaults, with no values from this panel.
+    // Explicit, so the order is known: the file's own reload may land later.
     Process {
         id: reloadProcess
         running: false
         command: ["hyprctl", "reload"]
         onExited: function(code) {
             root.refresh()
+            // Hyprland also reloads by itself when the file is written, and that
+            // reload can land after this one. Everything below therefore waits
+            // for the storm to pass, so it is the last thing applied.
+            postResetSettle.restart()
+        }
+    }
+
+    Timer {
+        id: postResetSettle
+        interval: 1600
+        repeat: false
+        onTriggered: {
+            if (root.resetAppliesHdr) {
+                root.resetAppliesHdr = false
+                root.applyHdrDefaultMapping()
+            }
+            root.withFreshOutputs(function() { root.normalizeLayout() })
         }
     }
 

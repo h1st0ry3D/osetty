@@ -250,6 +250,14 @@ are running at that moment, not from what the file said before; a display that
 is not connected keeps its old block. Without that, resetting one display could
 apply a stale block to another and change its mode.
 
+The reload can also leave the two displays on the same spot: the reset one
+falls back to automatic placement while the other keeps its position. After a
+reset the panel waits for the reload to settle, applies the HDR mapping if that
+is what it was doing, and then fixes only an *overlapping* layout (side by side,
+current mode). A valid layout is left untouched, so a reset never moves the
+other display. A mirror that pointed at the reset display is cleared, since
+there is no rule left to mirror.
+
 - `sdr_min_luminance` and `sdr_max_luminance` are where SDR black and white
   land in nits. Set the white level here, and leave `sdrbrightness` at `1.00`:
   that multiplier is applied to the encoded PQ signal, not to the light output,
