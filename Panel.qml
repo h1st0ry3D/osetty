@@ -37,6 +37,10 @@ Panel {
     // keeps its own choice, and a save could then write one display's values
     // into another display's block.
     property string selectedOutput: ""
+    // The primary display, shared like the picker's choice. The other display
+    // mirrors it, or sits beside it in extended mode. Never inferred from the
+    // list order.
+    property string primaryOutput: ""
     property int modeWidth: 0
     property int modeHeight: 0
     property int modeX: 0
@@ -228,7 +232,8 @@ Panel {
         // Fire-and-forget: the choice must survive the copy that handled the
         // click, and a Process object here would need per-copy state. Output
         // names carry no single quotes, so the quoted heredoc-safe string holds.
-        var payload = JSON.stringify({ "version": 2, "outputs": root.choiceMap, "selected": root.selectedOutput })
+        var payload = JSON.stringify({ "version": 2, "outputs": root.choiceMap,
+                              "selected": root.selectedOutput, "primary": root.primaryOutput })
         Quickshell.execDetached(["bash", "-c",
             "mkdir -p '" + root.stateDir + "' && printf '%s\\n' '" + payload + "' > '"
             + root.stateFile + "'"])
@@ -247,6 +252,7 @@ Panel {
                 if (parsed.version === 2 && parsed.outputs && typeof parsed.outputs === "object") {
                     root.choiceMap = parsed.outputs
                     if (typeof parsed.selected === "string") root.selectedOutput = parsed.selected
+                    if (typeof parsed.primary === "string") root.primaryOutput = parsed.primary
                 }
                 else if (typeof parsed.hdr === "string" || typeof parsed.gamut === "string")
                     // The one-record file of earlier versions: keep it as the
@@ -360,6 +366,12 @@ Panel {
                 break
             }
         }
+        // A primary that is gone (unplugged) falls back to the display shown.
+        var primaryKnown = false
+        for (var p = 0; p < physical.length; p++) {
+            if (physical[p].name === root.primaryOutput) primaryKnown = true
+        }
+        if (!primaryKnown) root.primaryOutput = chosen.name
         var chosenMirrors = String(chosen.mirrorOf || "none") !== "none"
         // hyprctl reports the mirror source as a monitor id, not a name.
         var otherMirrors = otherLive && String(otherLive.mirrorOf || "none") === String(chosen.id)
@@ -367,7 +379,7 @@ Panel {
             root.displayMode = "mirror"
         } else if (otherLive) {
             root.displayMode = "extend"
-            root.arrangement = Number(chosen.x) <= Number(otherLive.x) ? "left" : "right"
+            root.arrangement = root.primaryIsLeftOf(otherLive) ? "left" : "right"
         }
         root.modes = root.modesFor(chosen)
         root.rates = root.ratesForMode(chosen.width, chosen.height)
@@ -522,9 +534,10 @@ Panel {
             : root.modeWidth + "x" + root.modeHeight + "@" + root.modeHz
         var position = o.position !== undefined ? o.position
             : root.modeX + "x" + root.modeY
-        // `mirror` names the display this one mirrors; empty clears it, which is
-        // what extended mode needs after a mirrored session.
-        var mirror = o.mirror !== undefined ? String(o.mirror) : ""
+        // `mirror` is sent only when an action changes it. Hyprland keeps the
+        // existing mirror when the field is omitted, so a slider move on the
+        // mirrored display cannot silently undo the mirror.
+        var mirror = o.mirror !== undefined ? String(o.mirror) : null
 
         var expr = 'hl.monitor({ output = "' + root.escapeOutput(root.outputName)
             + '", mode = "' + mode
@@ -536,7 +549,7 @@ Panel {
             + ', sdrsaturation = ' + Number(saturation).toFixed(2)
             + ', vrr = ' + (vrr ? 1 : 0)
             + ', sdr_eotf = "' + root.sdrEotf + '"'
-            + ', mirror = "' + root.escapeOutput(mirror) + '"'
+            + (mirror !== null ? ', mirror = "' + root.escapeOutput(mirror) + '"' : '')
             + hdrFields
             + ' })'
 
@@ -546,6 +559,24 @@ Panel {
         }
         applyProcess.command = ["hyprctl", "eval", expr]
         applyProcess.running = true
+    }
+
+    function isPrimary(name) {
+        return String(name) === root.primaryOutput
+    }
+
+    // The primary display as the compositor reports it.
+    function primaryMonitor() {
+        for (var i = 0; i < root.outputs.length; i++) {
+            if (root.outputs[i].name === root.primaryOutput) return root.outputs[i]
+        }
+        return null
+    }
+
+    function primaryIsLeftOf(other) {
+        var primary = root.primaryMonitor()
+        if (!primary || !other) return true
+        return (Number(primary.x) || 0) <= (Number(other.x) || 0)
     }
 
     // The other physical display, for mirror and arrangement.
@@ -566,16 +597,37 @@ Panel {
         outputsProcess.running = true
     }
 
+    // The state file is the one place every copy agrees on; read it with the
+    // monitor list so an action never acts on this copy's stale selection.
+    function adoptSelection(stateText) {
+        var parsed = null
+        try { parsed = JSON.parse(String(stateText || "")) } catch (e) { parsed = null }
+        if (!parsed) return
+        if (typeof parsed.selected === "string" && parsed.selected !== "") {
+            root.selectedOutput = parsed.selected
+            root.outputName = parsed.selected
+        }
+        if (typeof parsed.primary === "string" && parsed.primary !== "")
+            root.primaryOutput = parsed.primary
+    }
+
     Process {
         id: outputsProcess
-        command: ["hyprctl", "monitors", "all", "-j"]
+        command: ["bash", "-c",
+            "cat '" + root.stateFile + "' 2>/dev/null; printf '\\n__OSETTY_STATE__\\n'; hyprctl monitors all -j"]
         stdout: StdioCollector {
             id: outputsText
             waitForEnd: true
         }
         onExited: function(code) {
+            var marker = "__OSETTY_STATE__"
+            var text = String(outputsText.text || "")
+            var split = text.indexOf(marker)
+            var stateText = split >= 0 ? text.substring(0, split) : ""
+            var monitorsText = split >= 0 ? text.substring(split + marker.length) : text
+            root.adoptSelection(stateText)
             var list = []
-            try { list = JSON.parse(String(outputsText.text || "")) } catch (e) { list = [] }
+            try { list = JSON.parse(monitorsText) } catch (e) { list = [] }
             if (Array.isArray(list)) {
                 root.outputs = list.filter(function(m) {
                     return m && m.name && !m.disabled && String(m.description || "") !== ""
@@ -603,25 +655,27 @@ Panel {
 
     // The same rule for the display the panel is not showing: its live fields,
     // with only position and mirror overridden.
-    function applyOther(overrides) {
-        var other = root.otherOutput()
-        if (!other) return
+    // A rule for any display that is not the panel's, from its live values with
+    // only position and mirror overridden. Used for the primary too, which may
+    // be the display the panel is not showing.
+    function applyFor(monitor, overrides) {
+        if (!monitor) return
         var o = overrides || {}
-        var rec = root.ownChoiceFor(other.name)
+        var rec = root.ownChoiceFor(monitor.name)
         var eotf = typeof rec.eotf === "string" ? rec.eotf : "default"
         var mirror = o.mirror !== undefined ? String(o.mirror)
-            : root.mirrorName(other.mirrorOf)
+            : root.mirrorName(monitor.mirrorOf)
         var position = o.position !== undefined ? o.position
-            : (Number(other.x) || 0) + "x" + (Number(other.y) || 0)
-        var expr = 'hl.monitor({ output = "' + root.escapeOutput(other.name)
-            + '", mode = "' + root.modeStringFor(other)
+            : (Number(monitor.x) || 0) + "x" + (Number(monitor.y) || 0)
+        var expr = 'hl.monitor({ output = "' + root.escapeOutput(monitor.name)
+            + '", mode = "' + root.modeStringFor(monitor)
             + '", position = "' + position
-            + '", scale = ' + (Number(other.scale) || 1)
-            + ', bitdepth = ' + (String(other.currentFormat || "").indexOf("2101010") >= 0 ? 10 : 8)
-            + ', cm = "' + String(other.colorManagementPreset || "srgb") + '"'
-            + ', sdrbrightness = ' + (Number(other.sdrBrightness) || 1).toFixed(2)
-            + ', sdrsaturation = ' + (Number(other.sdrSaturation) || 1).toFixed(2)
-            + ', vrr = ' + (other.vrr === true ? 1 : 0)
+            + '", scale = ' + (Number(monitor.scale) || 1)
+            + ', bitdepth = ' + (String(monitor.currentFormat || "").indexOf("2101010") >= 0 ? 10 : 8)
+            + ', cm = "' + String(monitor.colorManagementPreset || "srgb") + '"'
+            + ', sdrbrightness = ' + (Number(monitor.sdrBrightness) || 1).toFixed(2)
+            + ', sdrsaturation = ' + (Number(monitor.sdrSaturation) || 1).toFixed(2)
+            + ', vrr = ' + (monitor.vrr === true ? 1 : 0)
             + ', sdr_eotf = "' + eotf + '"'
             + ', mirror = "' + root.escapeOutput(mirror) + '"'
             + ' })'
@@ -633,18 +687,41 @@ Panel {
         applyProcess.running = true
     }
 
+    function otherThan(name) {
+        for (var i = 0; i < root.outputs.length; i++) {
+            if (root.outputs[i].name !== String(name)) return root.outputs[i]
+        }
+        return null
+    }
+
+    // Mirror: the primary stays as it is and the other display mirrors it,
+    // whichever of them the panel happens to be showing.
+    function applyMirror() {
+        var primary = root.primaryMonitor()
+        var other = primary ? root.otherThan(primary.name) : null
+        if (!primary || !other) return
+        root.displayMode = "mirror"
+        root.applyFor(primary, { mirror: "" })
+        root.applyFor(other, { mirror: primary.name })
+    }
+
+    function setPrimary(name) {
+        if (!root.outputName) return
+        root.primaryOutput = String(name)
+        root.saveState()
+        root.withFreshOutputs(function() {
+            if (root.displayMode === "mirror") root.applyMirror()
+            else root.applyArrangement(root.arrangement)
+        })
+    }
+
     // Mirror: this display stays as it is and the other one mirrors it. Extend:
     // side by side, this display as the primary on the chosen side.
     function setDisplayMode(mode) {
         root.withFreshOutputs(function() {
             if (root.outputs.length < 2) return
-            if (mode === "mirror") {
-                root.displayMode = "mirror"
-                root.rule({ mirror: "" })
-                root.applyOther({ mirror: root.outputName })
-            } else {
-                root.applyArrangement(root.arrangement)
-            }
+            if (mode === "mirror") root.applyMirror()
+            else root.applyArrangement(root.arrangement)
         })
     }
 
@@ -658,17 +735,19 @@ Panel {
     }
 
     // Logical widths, since a position is in logical pixels after the scale.
+    // Extended: the primary on the chosen side, the other display beside it.
     function applyArrangement(side) {
-        var other = root.otherOutput()
-        if (!other) return
+        var primary = root.primaryMonitor()
+        var other = primary ? root.otherThan(primary.name) : null
+        if (!primary || !other) return
         root.displayMode = "extend"
         root.arrangement = side
-        var mineWidth = Math.round(root.modeWidth / (root.modeScale || 1))
+        var primaryWidth = Math.round(Number(primary.width) / (Number(primary.scale) || 1))
         var otherWidth = Math.round(Number(other.width) / (Number(other.scale) || 1))
-        var minePosition = side === "left" ? "0x0" : otherWidth + "x0"
-        var otherPosition = side === "left" ? mineWidth + "x0" : "0x0"
-        root.rule({ mirror: "", position: minePosition })
-        root.applyOther({ mirror: "", position: otherPosition })
+        var primaryPosition = side === "left" ? "0x0" : otherWidth + "x0"
+        var otherPosition = side === "left" ? primaryWidth + "x0" : "0x0"
+        root.applyFor(primary, { mirror: "", position: primaryPosition })
+        root.applyFor(other, { mirror: "", position: otherPosition })
     }
 
     property string pendingExpr: ""
@@ -962,15 +1041,12 @@ Panel {
             "vrr = " + (root.vrrOn ? 1 : 0),
             "sdr_eotf = \"" + root.sdrEotf + "\""
         ]
-        // Only when this display is the one mirroring another; the usual mirror
-        // setup keeps this display as the source and marks the other instead.
-        if (root.displayMode === "mirror") {
-            for (var i = 0; i < root.outputs.length; i++) {
-                if (root.outputs[i].name !== root.outputName) continue
-                var source = root.mirrorName(root.outputs[i].mirrorOf)
-                if (source !== "")
-                    fields.push("mirror = \"" + root.escapeOutput(source) + "\"")
-            }
+        // A display that mirrors another keeps doing so after a reload.
+        for (var i = 0; i < root.outputs.length; i++) {
+            if (root.outputs[i].name !== root.outputName) continue
+            var source = root.mirrorName(root.outputs[i].mirrorOf)
+            if (source !== "")
+                fields.push("mirror = \"" + root.escapeOutput(source) + "\"")
         }
         return root.ruleBlock(fields.concat(root.hdrFieldLines(cm, cal)))
     }
@@ -1093,17 +1169,25 @@ Panel {
         // blocks are built from what is actually running now, with no separate
         // poll that could be stale or land on another copy of the widget.
         command: ["bash", "-c",
-            "cat '" + root.savePath + "' 2>/dev/null; printf '\\n__OSETTY_MONITORS__\\n'; hyprctl monitors all -j"]
+            "cat '" + root.savePath + "' 2>/dev/null"
+            + "; printf '\\n__OSETTY_STATE__\\n'; cat '" + root.stateFile + "' 2>/dev/null"
+            + "; printf '\\n__OSETTY_MONITORS__\\n'; hyprctl monitors all -j"]
         stdout: StdioCollector {
             id: savedState
             waitForEnd: true
         }
         onExited: function(code) {
+            var stateMarker = "__OSETTY_STATE__"
             var marker = "__OSETTY_MONITORS__"
             var text = String(savedState.text || "")
-            var split = text.indexOf(marker)
-            var fileText = split >= 0 ? text.substring(0, split) : text
-            var monitorsText = split >= 0 ? text.substring(split + marker.length) : ""
+            var monitorsAt = text.indexOf(marker)
+            var beforeMonitors = monitorsAt >= 0 ? text.substring(0, monitorsAt)
+                : text
+            var monitorsText = monitorsAt >= 0 ? text.substring(monitorsAt + marker.length) : ""
+            var stateAt = beforeMonitors.indexOf(stateMarker)
+            var fileText = stateAt >= 0 ? beforeMonitors.substring(0, stateAt) : beforeMonitors
+            var stateText = stateAt >= 0 ? beforeMonitors.substring(stateAt + stateMarker.length) : ""
+            root.adoptSelection(stateText)
             var list = []
             try { list = JSON.parse(monitorsText) } catch (e) { list = [] }
             if (Array.isArray(list) && list.length > 0) {
@@ -1246,6 +1330,7 @@ Panel {
         function sdrWhiteLevel(nits: int): void { root.setSdrWhiteLevel(nits) }
         // Pick a display without the picker: same as its button.
         function select(name: string): void { root.selectOutput(name) }
+        function primary(name: string): void { root.setPrimary(name) }
         function mirrorDisplays(): void { root.setDisplayMode("mirror") }
         function extendDisplays(): void { root.setDisplayMode("extend") }
         function arrange(side: string): void { root.setArrangement(side) }
@@ -1875,6 +1960,44 @@ Panel {
                         fontFamily: Style.font.family
                     }
 
+                    // Which display is the primary: the one the other mirrors,
+                    // and the one the arrangement is measured from. Shared by
+                    // every copy of the panel, never taken from list order.
+                    Text {
+                        width: parent.width
+                        visible: root.canArrange
+                        text: "Primary display"
+                        textFormat: Text.PlainText
+                        color: Util.alpha(Color.foreground, 0.7)
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                    }
+
+                    Row {
+                        width: parent.width
+                        visible: root.canArrange
+                        spacing: Style.space(6)
+                        readonly property real cellWidth:
+                            (width - spacing * Math.max(0, root.outputs.length - 1))
+                            / Math.max(1, root.outputs.length)
+
+                        Repeater {
+                            model: root.outputs
+                            delegate: Button {
+                                required property var modelData
+                                width: parent.cellWidth
+                                bordered: true
+                                selected: root.loaded && root.isPrimary(modelData.name)
+                                enabled: root.loaded && !root.busy
+                                text: modelData.name
+                                tooltipText: root.isPrimary(modelData.name)
+                                    ? modelData.name + " is the primary display"
+                                    : "Make " + modelData.name + " the primary display"
+                                onClicked: root.setPrimary(modelData.name)
+                            }
+                        }
+                    }
+
                     Text {
                         width: parent.width
                         visible: root.canArrange
@@ -1893,8 +2016,8 @@ Panel {
 
                         Repeater {
                             model: [
-                                { mode: "mirror", label: "Mirror", tip: "The other display shows exactly this one. The default for a TV and a second screen" },
-                                { mode: "extend", label: "Extend", tip: "Side by side as one desktop, this display as the primary" }
+                                { mode: "mirror", label: "Mirror", tip: "The display that is not primary mirrors the primary, at the primary's resolution. The default for a TV and a second screen" },
+                                { mode: "extend", label: "Extend", tip: "Side by side as one desktop, the two displays where the primary is put" }
                             ]
                             delegate: Button {
                                 required property var modelData
@@ -1928,8 +2051,8 @@ Panel {
 
                         Repeater {
                             model: [
-                                { side: "left", label: "Left", tip: "This display, the primary, on the left of the other" },
-                                { side: "right", label: "Right", tip: "This display, the primary, on the right of the other" }
+                                { side: "left", label: "Left", tip: "The primary on the left of the other display" },
+                                { side: "right", label: "Right", tip: "The primary on the right of the other display" }
                             ]
                             delegate: Button {
                                 required property var modelData
@@ -1948,10 +2071,12 @@ Panel {
                         width: parent.width
                         visible: root.canArrange
                         text: root.displayMode === "mirror"
-                            ? "The other display mirrors this one, at this one's resolution. "
-                              + "Mirror is the default for a TV or a projector."
-                            : "Both displays are one desktop: this one, the primary, sits on the "
-                              + root.arrangement + " of the other, and each keeps its own resolution."
+                            ? "The display that is not primary mirrors the primary, at the "
+                              + "primary's resolution. Mirror is the default for a TV or a "
+                              + "projector."
+                            : "Both displays are one desktop: the primary sits on the "
+                              + root.arrangement + " of the other, and each keeps its own "
+                              + "resolution."
                         textFormat: Text.PlainText
                         color: Util.alpha(Color.foreground, 0.55)
                         font.family: Style.font.family

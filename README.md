@@ -137,19 +137,24 @@ choices and calibration are loaded when you select it.
 ## Mirror or extend
 
 With two displays, the **Second display** section under Refresh rate sets how
-they relate:
+they relate. The **Primary display** row picks which display is the primary —
+never the list order, and never just the one the picker happens to be on. The
+choice is stored in the state file like the picker's, so every copy of the
+widget and every action agrees on it.
 
-- **Mirror** (the default) keeps this display as it is and makes the other one
-  mirror it, at this display's resolution. Saved as `mirror = "<this display>"`
-  in the other display's block.
-- **Extend** places them side by side as one desktop, this display as the
-  primary, with **Left** / **Right** choosing which side it sits on. Positions
-  are computed from the logical width of each display (mode width divided by
-  its scale), so mixed scales land flush instead of overlapping.
+- **Mirror** (the default) leaves the primary as it is and makes the other
+  display mirror it, at the primary's resolution. Saved as
+  `mirror = "<primary>"` in the other display's block.
+- **Extend** places them side by side as one desktop, with **Left** / **Right**
+  choosing which side the primary sits on. Positions are computed from the
+  logical width of each display (mode width divided by its scale), so mixed
+  scales land flush instead of overlapping.
 
 Both apply at once and are written by Save. The state the panel shows is read
 back from the compositor each poll, so changing the layout with Hyprland or
-Omarchy's own monitor panel updates the buttons too.
+Omarchy's own monitor panel updates the buttons too. `mirror` is sent only when
+one of these actions changes it: Hyprland keeps the existing mirror when the
+field is omitted, so moving a slider on the mirrored display cannot undo it.
 
 A caveat that matters for scripting: while one display mirrors another,
 `hyprctl monitors -j` lists only the source. The panel, Save and these actions
@@ -288,6 +293,7 @@ omarchy-shell h1st0ry3d.osetty.actions sdrWhiteLevel 300
 omarchy-shell h1st0ry3d.osetty.actions gamut dp3
 omarchy-shell h1st0ry3d.osetty.actions sdrEotf gamma22
 omarchy-shell h1st0ry3d.osetty.actions select DP-1
+omarchy-shell h1st0ry3d.osetty.actions primary DP-1
 omarchy-shell h1st0ry3d.osetty.actions mirrorDisplays
 omarchy-shell h1st0ry3d.osetty.actions extendDisplays
 omarchy-shell h1st0ry3d.osetty.actions arrange right
