@@ -108,11 +108,31 @@ button in the panel.
 
 A change applies straight away but lives only until the next `hyprctl reload` or
 restart, which re-applies the config. The floppy button in the panel header (or
-`actions save`) writes the current settings to:
+`actions save`) writes the settings to:
 
 ```text
 ~/.config/hypr/osetty.lua
 ```
+
+The file holds **one rule per display**. Hyprland reloads the config whenever it
+is saved, so a file that named only the display the panel was on would put every
+other display back on defaults. Save therefore writes:
+
+- the display the panel shows, with the values as edited there;
+- every other connected display, with the values it is running right now, so
+  re-applying them changes nothing;
+- the block of any display that is not connected at the moment, exactly as it
+  was, so unplugging a monitor does not lose its settings.
+
+The panel's own choices are remembered per display too, in
+`~/.local/state/osetty/state.json` (`{"version": 2, "outputs": {...}}`): the
+`auto` HDR choice that the compositor cannot report back, the `sdr_eotf` choice,
+and that display's HDR calibration. A record from an older single-record state
+file is only applied to the display the panel is showing, never to another one.
+
+Consequence: with two displays connected, use the Display picker at the top of
+the panel to switch to the other display before changing its settings; its own
+choices and calibration are loaded when you select it.
 
 `monitors.lua` loads that file last, and only once:
 
@@ -127,7 +147,7 @@ The panel never rewrites `monitors.lua`: that file is the user's, chezmoi-manage
 and carries other people's blocks (ostreamy's STREAM park, for one). Adding the
 `pcall` line once is the only edit it needs.
 
-Saved rule:
+Saved rule, here with HDR chosen:
 
 ```lua
 hl.monitor({
@@ -137,11 +157,76 @@ hl.monitor({
   scale = 1.25,
   bitdepth = 10,
   cm = "hdr",
-  sdrbrightness = 1.30,
-  sdrsaturation = 1.35,
+  sdrbrightness = 1.00,
+  sdrsaturation = 1.00,
   vrr = 0,
+  sdr_min_luminance = 0.005,
+  sdr_max_luminance = 250,
+  max_luminance = 310,
+  max_avg_luminance = 300,
+  min_luminance = 0.060,
 })
 ```
+
+The last five fields are named only when the preset is `hdr` or `hdredid`.
+Apart from the white level slider below, they have no sliders of their own:
+they are the panel's calibrated values, read back from the compositor where
+it reports them, and every HDR rule and every saved HDR rule carries them.
+The values are for this panel, a Samsung GQ32Q50RGUXZG (the 32" Q50R):
+measured at about 310 nits peak and 300 nits full-screen with 5430:1
+contrast, hence about 0.06 nits of black. It is edge-lit with no local
+dimming, so peak and full-screen are nearly the same.
+
+Controls that only apply in one mode are hidden in the other: while HDR is
+on, the Colour space (SDR) row is gone; while SDR is on, the HDR primaries
+row and the three SDR-mapping sliders (and their explanation) are gone. Bit
+depth and the restore button stay, since they apply or switch in both modes.
+
+Two HDR-only controls sit with those fields:
+
+- **HDR primaries** chooses what `hdr` is encoded in. `BT.2020` is standard
+  and leaves the gamut mapping to the display; `EDID` (`hdredid`) maps in the
+  compositor to the panel's own primaries instead. They look identical on a
+  display that honours the BT.2020 flag, and very different on one that treats
+  a PC signal as Rec.709 whatever the flag says: the BT.2020 encoding then
+  shows washed out, and no saturation setting compensates. Flip between the
+  two and keep the one that pops.
+- **SDR white level** is `sdr_max_luminance`, where SDR white lands in nits.
+  It is the level to raise, toward this set's 300 nit full-screen, when the
+  HDR desktop is dimmer than SDR was; the "SDR white" slider above multiplies
+  the encoded PQ signal instead and will skew the tone curve.
+
+The SDR button is the default SDR look, sRGB, whatever gamut was picked
+last; the Colour space row still picks the others directly. That row now
+offers all six SDR presets Hyprland has (`srgb`, `wide`, `dcip3`, `dp3`,
+`adobe`, `edid`), and under it the **SDR transfer** row picks `sdr_eotf`
+(`default` follows the global `render:cm_sdr_eotf`). Hyprland does not
+report `sdr_eotf` back, so that choice is remembered in the state file.
+
+There is no SDR saturation slider to add: Hyprland has none. Its only
+saturation lives in the SDR-to-HDR mapping, so an SDR output cannot be made
+more saturated from the compositor, and the gamut rows above only convert
+primaries. The saturation control for SDR is on the TV itself (Picture →
+Expert Settings → Color, and Color Space Settings Native vs Auto).
+
+The button under the sliders, **Restore this TV's best settings**, is
+mode-aware. In HDR it puts the calibrated values back: BT.2020, both sliders
+at `1.00`, white level at 250 nits, and the five fields above. In SDR it
+stays in SDR on sRGB, with the sliders and those values reset behind it for
+the next switch to HDR. Like every other change it applies at once and only
+survives a restart once saved with the floppy button.
+
+- `sdr_min_luminance` and `sdr_max_luminance` are where SDR black and white
+  land in nits. Set the white level here, and leave `sdrbrightness` at `1.00`:
+  that multiplier is applied to the encoded PQ signal, not to the light output,
+  so `1.30` on 250 nits announces a white of about 2000 nits, and the display
+  tone-maps the whole desktop down.
+- `max_luminance`, `max_avg_luminance` and `min_luminance` are the display's own
+  peak, full-screen and black levels. They are what the display is told it is
+  showing. A display whose EDID omits them, as this Samsung's does, leaves
+  Hyprland announcing a 10000 nit mastering display with no peak or average
+  level, and the display tone-maps the desktop into a dull picture. No amount of
+  `sdrsaturation` compensates for that.
 
 `mode` is written as `"preferred"` while the panel is on the display's preferred
 mode, so the file keeps following the display; a resolution picked in the panel
@@ -173,6 +258,12 @@ panel should be loadable on demand:
 omarchy-shell h1st0ry3d.osetty.actions hdrAuto
 omarchy-shell h1st0ry3d.osetty.actions hdrOn
 omarchy-shell h1st0ry3d.osetty.actions hdrOff
+omarchy-shell h1st0ry3d.osetty.actions restoreBest
+omarchy-shell h1st0ry3d.osetty.actions hdrPrimaries hdredid
+omarchy-shell h1st0ry3d.osetty.actions sdrWhiteLevel 300
+omarchy-shell h1st0ry3d.osetty.actions gamut dp3
+omarchy-shell h1st0ry3d.osetty.actions sdrEotf gamma22
+omarchy-shell h1st0ry3d.osetty.actions select DP-1
 omarchy-shell h1st0ry3d.osetty.actions gamut wide
 omarchy-shell h1st0ry3d.osetty.actions bitDepth 10
 omarchy-shell h1st0ry3d.osetty.actions refreshRate 60

@@ -42,6 +42,26 @@ Panel {
     property string pixelFormat: ""
     property real sdrBrightness: 1
     property real sdrSaturation: 1
+    // The rest of the SDR -> HDR mapping, and the HDR metadata the display is
+    // told. Apart from the white level slider below and the restore button,
+    // these have no controls of their own: calibrated values, sent with every
+    // HDR rule and written by Save.
+    // sdrMinLuminance/sdrMaxLuminance are where SDR black and white land in
+    // nits; raising the white slider instead scales the encoded PQ signal, so
+    // 1.3 on 250 nits announces a ~2000 nit white. The last three are the
+    // display's own peak, full-screen and black levels. A display whose EDID
+    // omits them leaves Hyprland announcing a 10000 nit mastering display, which
+    // the display then tone-maps into a dull picture.
+    //
+    // The values are this panel's: a Samsung GQ32Q50RGUXZG (the 32" Q50R),
+    // measured at about 310 nits peak and 300 nits full-screen with 5430:1
+    // contrast, hence about 0.06 nits of black. It is edge-lit with no local
+    // dimming, so its peak and full-screen levels are nearly the same.
+    property real sdrMinLuminance: 0.005
+    property real sdrMaxLuminance: 250
+    property int maxLuminance: 310
+    property int maxAvgLuminance: 300
+    property real minLuminance: 0.06
     property bool vrrOn: false
     property var rates: []            // refresh rates offered at this resolution
     property bool loaded: false
@@ -74,13 +94,25 @@ Panel {
 
     // The SDR gamut. `cm` is one field, so an SDR look is a preset too:
     // srgb (accurate), wide (BT.2020 primaries, the saturated one), dcip3,
-    // edid. Choosing one of these means SDR mode with that gamut.
+    // dp3, adobe, edid. Choosing one of these means SDR mode with that gamut.
     property string gamut: "srgb"
     readonly property var gamuts: [
         { id: "srgb", label: "sRGB", tip: "Accurate SDR: no conversion of the primaries" },
         { id: "wide", label: "Wide", tip: "BT.2020 primaries, signalled to the display as BT.2020. A primaries conversion, not a saturation boost" },
         { id: "dcip3", label: "DCI-P3", tip: "DCI-P3 primaries. A conversion, not a saturation boost" },
+        { id: "dp3", label: "DP3", tip: "Display P3 primaries (D65 white). A conversion, not a saturation boost" },
+        { id: "adobe", label: "Adobe", tip: "Adobe RGB primaries, very wide greens. A conversion, not a saturation boost" },
         { id: "edid", label: "EDID", tip: "Primaries from the display EDID (often inaccurate)" }
+    ]
+    // The assumed SDR transfer function (`sdr_eotf`). Hyprland does not report
+    // it in `hyprctl monitors`, so unlike the gamut it is remembered here and
+    // in the state file, and only ever shows what this panel last sent.
+    // "default" follows the global render:cm_sdr_eotf.
+    property string sdrEotf: "default"
+    readonly property var sdrEotfs: [
+        { id: "default", label: "Default", tip: "Follow Hyprland's global render:cm_sdr_eotf" },
+        { id: "srgb", label: "sRGB", tip: "Treat SDR content as piecewise sRGB" },
+        { id: "gamma22", label: "Gamma 2.2", tip: "Treat SDR content as gamma 2.2, darker shadows and more contrast" }
     ]
     // Which gamut button to light up: the saved one while SDR is chosen, else
     // whatever the compositor resolved to when the output is in SDR.
@@ -97,6 +129,86 @@ Panel {
     readonly property string stateDir: (Quickshell.env("HOME") || "") + "/.local/state/osetty"
     readonly property string stateFile: root.stateDir + "/state.json"
 
+    // Remembered choices, one record per display. A record keeps what the
+    // compositor cannot report back (the `auto` choice, sdr_eotf) and the HDR
+    // calibration, which belongs to the display. Records live per output so two
+    // displays never overwrite each other's.
+    property var choiceMap: ({})
+    readonly property var sdrGamuts: ["srgb", "wide", "dcip3", "dp3", "adobe", "edid"]
+    readonly property var eotfs: ["default", "srgb", "gamma22"]
+    // The output whose record was last applied, so switching the picker reloads
+    // that display's own choices without re-applying the same record every poll.
+    property string choiceAppliedFor: ""
+
+    function choiceFor(name) {
+        var key = String(name)
+        var rec = root.choiceMap[key]
+        if (rec && typeof rec === "object") return rec
+        // Records written before per-display state: one record for every output.
+        // Only the display the panel shows may take it; another display's block
+        // must not inherit choices made for this one.
+        var legacy = root.choiceMap[""]
+        return legacy && typeof legacy === "object" ? legacy : ({})
+    }
+
+    // The record written for this display itself, never another display's.
+    function ownChoiceFor(name) {
+        var rec = root.choiceMap[String(name)]
+        return rec && typeof rec === "object" ? rec : ({})
+    }
+
+    function rememberChoice() {
+        if (!root.outputName) return
+        var next = ({})
+        for (var k in root.choiceMap) {
+            // The pre-per-display record is not a display; never write it back.
+            if (k !== "") next[k] = root.choiceMap[k]
+        }
+        next[root.outputName] = {
+            "hdr": root.cmChoice,
+            "gamut": root.gamut,
+            "eotf": root.sdrEotf,
+            "cal": {
+                "sdrMinLuminance": Number(root.sdrMinLuminance),
+                "sdrMaxLuminance": Number(root.sdrMaxLuminance),
+                "maxLuminance": Number(root.maxLuminance),
+                "maxAvgLuminance": Number(root.maxAvgLuminance),
+                "minLuminance": Number(root.minLuminance)
+            }
+        }
+        root.choiceMap = next
+        root.saveState()
+    }
+
+    function applyChoice(name) {
+        var rec = root.choiceFor(name)
+        if (typeof rec.hdr === "string" && ["auto", "hdr", "sdr"].indexOf(rec.hdr) >= 0)
+            root.cmChoice = rec.hdr
+        if (typeof rec.gamut === "string" && root.sdrGamuts.indexOf(rec.gamut) >= 0)
+            root.gamut = rec.gamut
+        if (typeof rec.eotf === "string" && root.eotfs.indexOf(rec.eotf) >= 0)
+            root.sdrEotf = rec.eotf
+        var cal = rec.cal
+        if (cal && typeof cal === "object") {
+            if (Number(cal.sdrMinLuminance) > 0) root.sdrMinLuminance = Number(cal.sdrMinLuminance)
+            if (Number(cal.sdrMaxLuminance) > 0) root.sdrMaxLuminance = Number(cal.sdrMaxLuminance)
+            if (Number(cal.maxLuminance) > 0) root.maxLuminance = Number(cal.maxLuminance)
+            if (Number(cal.maxAvgLuminance) > 0) root.maxAvgLuminance = Number(cal.maxAvgLuminance)
+            if (Number(cal.minLuminance) > 0) root.minLuminance = Number(cal.minLuminance)
+        } else if (rec.hdr === undefined) {
+            // A display with no record of its own must not inherit the
+            // calibration of the one the panel showed before: those numbers
+            // belong to another panel. Neutral values, leaving the metadata
+            // fields out, until this display gets its own record.
+            root.sdrMinLuminance = 0.005
+            root.sdrMaxLuminance = 250
+            root.maxLuminance = 0
+            root.maxAvgLuminance = 0
+            root.minLuminance = 0
+        }
+        root.choiceAppliedFor = String(name)
+    }
+
     function loadChoice() {
         if (loadProcess.running) return
         loadProcess.running = true
@@ -104,10 +216,11 @@ Panel {
 
     function saveState() {
         // Fire-and-forget: the choice must survive the copy that handled the
-        // click, and a Process object here would need per-copy state.
+        // click, and a Process object here would need per-copy state. Output
+        // names carry no single quotes, so the quoted heredoc-safe string holds.
+        var payload = JSON.stringify({ "version": 2, "outputs": root.choiceMap })
         Quickshell.execDetached(["bash", "-c",
-            "mkdir -p '" + root.stateDir + "' && printf '%s\\n' '{\"hdr\":\""
-            + root.cmChoice + "\",\"gamut\":\"" + root.gamut + "\"}' > '"
+            "mkdir -p '" + root.stateDir + "' && printf '%s\\n' '" + payload + "' > '"
             + root.stateFile + "'"])
     }
 
@@ -121,18 +234,23 @@ Panel {
                 var parsed = null
                 try { parsed = JSON.parse(String(text || "")) } catch (e) { parsed = null }
                 if (!parsed) return
-                if (typeof parsed.hdr === "string"
-                    && ["auto", "hdr", "sdr"].indexOf(parsed.hdr) >= 0)
-                    root.cmChoice = parsed.hdr
-                if (typeof parsed.gamut === "string"
-                    && ["srgb", "wide", "dcip3", "edid"].indexOf(parsed.gamut) >= 0)
-                    root.gamut = parsed.gamut
+                if (parsed.version === 2 && parsed.outputs && typeof parsed.outputs === "object")
+                    root.choiceMap = parsed.outputs
+                else if (typeof parsed.hdr === "string" || typeof parsed.gamut === "string")
+                    // The one-record file of earlier versions: keep it as the
+                    // fallback record until each display saves one of its own.
+                    root.choiceMap = { "": { "hdr": parsed.hdr, "gamut": parsed.gamut, "eotf": parsed.eotf } }
             }
         }
         // A rule that arrived while the file was being read waits for it, so a
         // bit-depth change on the copy that never clicked HDR still keeps auto.
         onExited: {
             root.stateChecked = true
+            // The display this copy shows, whose record was not applied yet.
+            if (root.outputName !== "" && root.choiceAppliedFor !== root.outputName) {
+                root.applyChoice(root.outputName)
+                root.syncChoice()
+            }
             if (root.pendingAfterLoad === null) return
             var next = root.pendingAfterLoad
             root.pendingAfterLoad = null
@@ -203,11 +321,24 @@ Panel {
         root.pixelFormat = String(chosen.currentFormat || "")
         root.sdrBrightness = Number(chosen.sdrBrightness) || 1
         root.sdrSaturation = Number(chosen.sdrSaturation) || 1
+        // SDR black and white in nits are read back only while HDR is running:
+        // in SDR they are the untouched defaults, not the mapping to carry into
+        // the next HDR rule.
+        if (root.hdrActive) {
+            if (Number(chosen.sdrMaxLuminance) > 0) root.sdrMaxLuminance = Number(chosen.sdrMaxLuminance)
+            if (Number(chosen.sdrMinLuminance) > 0) root.sdrMinLuminance = Number(chosen.sdrMinLuminance)
+        }
         root.vrrOn = chosen.vrr === true
         root.modes = root.modesFor(chosen)
         root.rates = root.ratesForMode(chosen.width, chosen.height)
         root.loaded = true
         root.problem = ""
+        // The picker moved to another display, or the first read landed after
+        // the state file: load that display's own record before showing it, so
+        // its `auto` choice and calibration are not the previous display's.
+        if (root.stateChecked && root.choiceAppliedFor !== chosen.name) {
+            root.applyChoice(chosen.name)
+        }
         root.syncChoice()
 
         // An IPC or click can arrive before the first read lands (a panel copy
@@ -335,12 +466,17 @@ Panel {
         // HDR choice rewrites it.
         var cm = o.cm !== undefined ? o.cm
             : root.cmChoice === "auto" ? "auto"
-            : root.cmChoice === "hdr" ? "hdr"
+            // Both HDR presets are the remembered "hdr" choice; the live
+            // primaries variant (hdr vs hdredid) must survive slider moves.
+            : root.cmChoice === "hdr" ? (root.cmPreset === "hdredid" ? "hdredid" : "hdr")
             : root.cmChoice === "sdr" ? root.gamut
             : root.cmPreset
         var brightness = o.sdrbrightness !== undefined ? o.sdrbrightness : root.sdrBrightness
         var saturation = o.sdrsaturation !== undefined ? o.sdrsaturation : root.sdrSaturation
         var vrr = o.vrr !== undefined ? o.vrr : root.vrrOn
+        // HDR-only fields, so they are named when HDR is chosen and left out of
+        // an SDR rule.
+        var hdrFields = root.hdrFields(cm)
         var mode = o.mode !== undefined ? o.mode
             : root.modeWidth + "x" + root.modeHeight + "@" + root.modeHz
 
@@ -353,6 +489,8 @@ Panel {
             + ', sdrbrightness = ' + Number(brightness).toFixed(2)
             + ', sdrsaturation = ' + Number(saturation).toFixed(2)
             + ', vrr = ' + (vrr ? 1 : 0)
+            + ', sdr_eotf = "' + root.sdrEotf + '"'
+            + hdrFields
             + ' })'
 
         if (applyProcess.running) {
@@ -414,18 +552,30 @@ Panel {
 
     function setHdr(mode) {
         root.cmChoice = mode
-        root.saveState()
+        // The SDR button is the default SDR look: sRGB, whatever gamut was
+        // picked last. The Colour space row still picks the others directly.
+        if (mode === "sdr") root.gamut = "srgb"
+        root.rememberChoice()
         if (mode === "hdr") { root.cmPreset = "hdr"; root.rule({ cm: "hdr" }) }
         else if (mode === "auto") { root.cmPreset = "auto"; root.rule({ cm: "auto" }) }
-        else { root.cmPreset = root.gamut; root.rule({ cm: root.gamut }) }
+        else { root.cmPreset = "srgb"; root.rule({ cm: "srgb" }) }
     }
 
     function setGamut(gamut) {
         root.gamut = gamut
         root.cmChoice = "sdr"
         root.cmPreset = gamut
-        root.saveState()
+        root.rememberChoice()
         root.rule({ cm: gamut })
+    }
+
+    // The assumed SDR transfer function. Sent with every rule (see rule());
+    // the preset does not change, only how untagged SDR surfaces are read.
+    function setSdrEotf(mode) {
+        if (["default", "srgb", "gamma22"].indexOf(mode) < 0) return
+        root.sdrEotf = mode
+        root.rememberChoice()
+        root.rule({})
     }
 
     function setBitDepth(bits) {
@@ -433,11 +583,72 @@ Panel {
         root.rule({ bitdepth: bits })
     }
 
+    // Which primaries the HDR image is encoded in. "hdr" uses BT.2020 and
+    // leaves the mapping to the display; "hdredid" uses the primaries from
+    // the display's EDID and maps in the compositor. They differ only where
+    // the display mishandles one of them: a TV that treats a PC signal as
+    // Rec.709 whatever the flag says shows the BT.2020 encoding washed out,
+    // saturation slider or not, while the EDID encoding lands as sent. The
+    // remembered choice stays plain "hdr"; the variant is the live preset,
+    // which rule() preserves above.
+    function setHdrPrimaries(mode) {
+        if (mode !== "hdr" && mode !== "hdredid") return
+        root.cmChoice = "hdr"
+        root.cmPreset = mode
+        root.rememberChoice()
+        root.rule({ cm: mode })
+    }
+
+    // SDR white in nits: where SDR white lands in the HDR image. The slider
+    // above it multiplies the encoded signal instead, so this is the level
+    // to raise (toward this set's 300 nit full-screen) when the HDR desktop
+    // is dimmer than SDR was.
+    function setSdrWhiteLevel(nits) {
+        root.sdrMaxLuminance = Math.max(80, Math.min(400, Number(nits) || 250))
+        root.rule({})
+    }
+
+    // This TV's measured best settings for the mode it is in (see the defaults
+    // above). In HDR: HDR on (BT.2020), both sliders back at 1.00, SDR white
+    // at its 250 nit level and the display told its real 310/300/0.06 nit
+    // levels. In SDR: stay in SDR on sRGB -- this set's default SDR look --
+    // with the sliders and the HDR values reset behind it, ready for the
+    // next switch to HDR.
+    function restoreBestSettings() {
+        root.sdrBrightness = 1
+        root.sdrSaturation = 1
+        root.sdrEotf = "default"
+        root.sdrMinLuminance = 0.005
+        root.sdrMaxLuminance = 250
+        root.maxLuminance = 310
+        root.maxAvgLuminance = 300
+        root.minLuminance = 0.06
+        if (root.hdrActive) {
+            root.cmChoice = "hdr"
+            root.cmPreset = "hdr"
+            root.rememberChoice()
+            root.rule({ cm: "hdr", sdrbrightness: 1, sdrsaturation: 1 })
+        } else {
+            root.gamut = "srgb"
+            root.cmChoice = "sdr"
+            root.cmPreset = "srgb"
+            root.rememberChoice()
+            root.rule({ cm: "srgb", sdrbrightness: 1, sdrsaturation: 1 })
+        }
+    }
+
     /*
-     * Saving writes one rule to ~/.config/hypr/osetty.lua, which monitors.lua
-     * requires last (pcall, so the file can be missing). The panel never rewrites
-     * monitors.lua itself: that file is the user's, chezmoi-managed and carrying
-     * other people's blocks.
+     * Saving writes ~/.config/hypr/osetty.lua, which monitors.lua requires last
+     * (pcall, so the file can be missing). The panel never rewrites monitors.lua
+     * itself: that file is the user's, chezmoi-managed and carrying other
+     * people's blocks.
+     *
+     * The file holds one rule per display. Hyprland reloads the config when it
+     * is saved, and a rule that named one display would put every other one back
+     * on defaults, so Save writes the current display's values as edited and the
+     * live values of every other connected display. A block for a display that
+     * is not connected right now is kept as it was, so its settings survive an
+     * unplug.
      */
     readonly property string savePath: (Quickshell.env("HOME") || "") + "/.config/hypr/osetty.lua"
     property string saveStatus: ""
@@ -447,6 +658,125 @@ Panel {
         // so it is kept from the choice; everything else is saved as it runs.
         if (root.cmChoice === "auto") return "auto"
         return root.cmPreset
+    }
+
+    // "preferred" when the display runs the first mode it offers. For a display
+    // other than the one the panel shows, from hyprctl's own mode list.
+    function modeStringFor(monitor) {
+        var hz = Math.round(Number(monitor.refreshRate) || 0)
+        var first = String((monitor.availableModes || [])[0] || "")
+        var pref = first.match(/^(\d+)x(\d+)@([\d.]+)Hz$/)
+        if (pref && Number(pref[1]) === Number(monitor.width)
+                && Number(pref[2]) === Number(monitor.height)
+                && Math.round(Number(pref[3])) === hz) {
+            return "preferred"
+        }
+        return Number(monitor.width) + "x" + Number(monitor.height) + "@" + hz
+    }
+
+    // The HDR nits and metadata for one rule, as Lua field lines. Only for an
+    // HDR preset: the metadata is only sent in HDR, and the SDR black and white
+    // levels only shape SDR content inside an HDR image. Callers pass the
+    // calibration of the display the rule is for, never another display's.
+    function hdrFieldLines(cm, cal) {
+        if (cm !== "hdr" && cm !== "hdredid") return []
+        var lines = []
+        if (Number(cal.sdrMinLuminance) > 0)
+            lines.push("sdr_min_luminance = " + Number(cal.sdrMinLuminance).toFixed(3))
+        if (Number(cal.sdrMaxLuminance) > 0)
+            lines.push("sdr_max_luminance = " + Math.round(cal.sdrMaxLuminance))
+        if (Number(cal.maxLuminance) > 0)
+            lines.push("max_luminance = " + Math.round(cal.maxLuminance))
+        if (Number(cal.maxAvgLuminance) > 0)
+            lines.push("max_avg_luminance = " + Math.round(cal.maxAvgLuminance))
+        if (Number(cal.minLuminance) > 0)
+            lines.push("min_luminance = " + Number(cal.minLuminance).toFixed(3))
+        return lines
+    }
+
+    function ruleBlock(fields) {
+        return "hl.monitor({\n  " + fields.join(",\n  ") + "\n})"
+    }
+
+    // The panel's values for the display it shows.
+    function blockForCurrent() {
+        var cm = root.cmToSave()
+        var cal = {
+            "sdrMinLuminance": root.sdrMinLuminance,
+            "sdrMaxLuminance": root.sdrMaxLuminance,
+            "maxLuminance": root.maxLuminance,
+            "maxAvgLuminance": root.maxAvgLuminance,
+            "minLuminance": root.minLuminance
+        }
+        var fields = [
+            "output = \"" + root.escapeOutput(root.outputName) + "\"",
+            "mode = \"" + root.modeToSave() + "\"",
+            "position = \"" + root.modeX + "x" + root.modeY + "\"",
+            "scale = " + root.modeScale,
+            "bitdepth = " + root.bitDepth,
+            "cm = \"" + cm + "\"",
+            "sdrbrightness = " + Number(root.sdrBrightness).toFixed(2),
+            "sdrsaturation = " + Number(root.sdrSaturation).toFixed(2),
+            "vrr = " + (root.vrrOn ? 1 : 0),
+            "sdr_eotf = \"" + root.sdrEotf + "\""
+        ]
+        return root.ruleBlock(fields.concat(root.hdrFieldLines(cm, cal)))
+    }
+
+    // A display the panel does not show: what it runs right now, so putting it
+    // back changes nothing. Its own record may only restore `auto`, which the
+    // compositor cannot report back; it never switches the display to another
+    // preset, because a save must not change a display the panel is not on.
+    function blockForOutput(monitor) {
+        var rec = root.ownChoiceFor(monitor.name)
+        var live = String(monitor.colorManagementPreset || "srgb")
+        var cm = live
+        if (rec.hdr === "auto" && (live === "srgb" || live === "wide")) cm = "auto"
+        var eotf = (typeof rec.eotf === "string" && root.eotfs.indexOf(rec.eotf) >= 0)
+            ? rec.eotf : "default"
+        // Its own calibration when remembered, else what it is running, never
+        // the panel's display's numbers.
+        var cal = rec.cal && typeof rec.cal === "object" ? rec.cal : {
+            "sdrMinLuminance": Number(monitor.sdrMinLuminance),
+            "sdrMaxLuminance": Number(monitor.sdrMaxLuminance)
+        }
+        var fields = [
+            "output = \"" + root.escapeOutput(monitor.name) + "\"",
+            "mode = \"" + root.modeStringFor(monitor) + "\"",
+            "position = \"" + (Number(monitor.x) || 0) + "x" + (Number(monitor.y) || 0) + "\"",
+            "scale = " + (Number(monitor.scale) || 1),
+            "bitdepth = " + (String(monitor.currentFormat || "").indexOf("2101010") >= 0 ? 10 : 8),
+            "cm = \"" + cm + "\"",
+            "sdrbrightness = " + Number(Number(monitor.sdrBrightness) || 1).toFixed(2),
+            "sdrsaturation = " + Number(Number(monitor.sdrSaturation) || 1).toFixed(2),
+            "vrr = " + (monitor.vrr === true ? 1 : 0),
+            "sdr_eotf = \"" + eotf + "\""
+        ]
+        return root.ruleBlock(fields.concat(root.hdrFieldLines(cm, cal)))
+    }
+
+    // Blocks already in the file, by display, for those not connected now.
+    function preservedBlocks(text) {
+        var out = {}
+        var re = /hl\.monitor\(\s*\{[\s\S]*?\}\)/g
+        var match
+        while ((match = re.exec(String(text || ""))) !== null) {
+            var name = match[0].match(/output\s*=\s*"([^"]+)"/)
+            if (name) out[name[1]] = match[0]
+        }
+        return out
+    }
+
+    // The nits and metadata fields of an HDR rule, as Lua. Empty for any other
+    // preset: the display metadata is only sent in HDR, and the SDR black and
+    // white levels only shape SDR content inside an HDR image.
+    function hdrFields(cm) {
+        if (cm !== "hdr" && cm !== "hdredid") return ""
+        return ', sdr_min_luminance = ' + Number(root.sdrMinLuminance).toFixed(3)
+            + ', sdr_max_luminance = ' + Math.round(root.sdrMaxLuminance)
+            + ', max_luminance = ' + root.maxLuminance
+            + ', max_avg_luminance = ' + root.maxAvgLuminance
+            + ', min_luminance = ' + Number(root.minLuminance).toFixed(3)
     }
 
     // "preferred" unless the panel is on a mode the display does not prefer, so a
@@ -460,26 +790,58 @@ Panel {
         return root.modeWidth + "x" + root.modeHeight + "@" + root.modeHz
     }
 
+    // Read first: the file's other displays' blocks are kept, so saving one
+    // display cannot reset another.
     function saveSettings() {
-        if (!root.loaded || saveProcess.running) return
-        var text = "-- Written by Osetty's Save button. Re-applied on every Hyprland start.\n"
-            + "hl.monitor({\n"
-            + "  output = \"" + root.outputName + "\",\n"
-            + "  mode = \"" + root.modeToSave() + "\",\n"
-            + "  position = \"" + root.modeX + "x" + root.modeY + "\",\n"
-            + "  scale = " + root.modeScale + ",\n"
-            + "  bitdepth = " + root.bitDepth + ",\n"
-            + "  cm = \"" + root.cmToSave() + "\",\n"
-            + "  sdrbrightness = " + Number(root.sdrBrightness).toFixed(2) + ",\n"
-            + "  sdrsaturation = " + Number(root.sdrSaturation).toFixed(2) + ",\n"
-            + "  vrr = " + (root.vrrOn ? 1 : 0) + ",\n"
-            + "})\n"
+        if (!root.loaded || saveProcess.running || readSaveProcess.running) return
+        readSaveProcess.running = true
+    }
+
+    function writeSettings(existingText) {
+        // The panel's display gets its record here too, so a save keeps its
+        // `auto` choice and calibration for the next time it is shown.
+        root.rememberChoice()
+        var connected = {}
+        var blocks = []
+        blocks.push(root.blockForCurrent())
+        connected[root.outputName] = true
+        for (var i = 0; i < root.outputs.length; i++) {
+            var monitor = root.outputs[i]
+            if (connected[monitor.name]) continue
+            blocks.push(root.blockForOutput(monitor))
+            connected[monitor.name] = true
+        }
+        // A display that is not connected now keeps the block it had.
+        var preserved = root.preservedBlocks(existingText)
+        for (var name in preserved) {
+            if (!connected[name]) {
+                blocks.push(preserved[name])
+                connected[name] = true
+            }
+        }
+        var text = "-- Written by Osetty's Save button: one rule per display, re-applied on\n"
+            + "-- every Hyprland start. Saving keeps the other displays' blocks.\n"
+            + blocks.join("\n\n") + "\n"
         var dir = root.savePath.replace(/\/[^/]*$/, "")
         // The body has no single quotes, so a quoted heredoc is safe.
         var script = "mkdir -p '" + dir + "' && cat > '" + root.savePath + "' <<'OSETTY_EOF'\n"
             + text + "OSETTY_EOF\n"
         saveProcess.command = ["bash", "-c", script]
         saveProcess.running = true
+    }
+
+    Process {
+        id: readSaveProcess
+        running: false
+        command: ["cat", root.savePath]
+        stdout: StdioCollector {
+            id: savedFile
+            waitForEnd: true
+        }
+        onExited: function(code) {
+            // A missing file is the first save: nothing to keep.
+            root.writeSettings(code === 0 ? String(savedFile.text || "") : "")
+        }
     }
 
     Process {
@@ -493,7 +855,8 @@ Panel {
         }
         onExited: function(code) {
             if (code === 0) {
-                root.saveStatus = "Saved to ~/.config/hypr/osetty.lua"
+                root.saveStatus = "Saved " + root.outputs.length + " display"
+                    + (root.outputs.length === 1 ? "" : "s") + " to ~/.config/hypr/osetty.lua"
                 root.problem = ""
             } else {
                 root.saveStatus = ""
@@ -560,9 +923,15 @@ Panel {
         function hdrAuto(): void { root.setHdr("auto") }
         function hdrOn(): void { root.setHdr("hdr") }
         function hdrOff(): void { root.setHdr("sdr") }
+        function restoreBest(): void { root.restoreBestSettings() }
+        function hdrPrimaries(name: string): void { root.setHdrPrimaries(name) }
+        function sdrWhiteLevel(nits: int): void { root.setSdrWhiteLevel(nits) }
+        // Pick a display without the picker: same as its button.
+        function select(name: string): void { root.selectOutput(name) }
         function gamut(name: string): void {
-            if (["srgb", "wide", "dcip3", "edid"].indexOf(name) >= 0) root.setGamut(name)
+            if (["srgb", "wide", "dcip3", "dp3", "adobe", "edid"].indexOf(name) >= 0) root.setGamut(name)
         }
+        function sdrEotf(name: string): void { root.setSdrEotf(name) }
         function bitDepth(bits: int): void { root.setBitDepth(bits === 10 ? 10 : 8) }
         function refreshRate(hz: int): void { root.setRate(hz) }
         function resolution(width: int, height: int): void {
@@ -770,6 +1139,44 @@ Panel {
                         wrapMode: Text.WordWrap
                     }
 
+                    // HDR primaries (HDR only, hidden in SDR). BT.2020 leaves the
+                    // gamut mapping to the display; EDID maps in the compositor to
+                    // the panel's own primaries. Only the display can tell them
+                    // apart: one that mishandles the BT.2020 flag shows it washed out.
+                    Text {
+                        width: parent.width
+                        visible: root.hdrActive
+                        text: "HDR primaries (HDR only)"
+                        textFormat: Text.PlainText
+                        color: Util.alpha(Color.foreground, 0.7)
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                    }
+
+                    Row {
+                        width: parent.width
+                        visible: root.hdrActive
+                        spacing: Style.space(6)
+                        readonly property real cellWidth: (width - spacing) / 2
+
+                        Repeater {
+                            model: [
+                                { mode: "hdr", label: "BT.2020", tip: "Standard HDR: encoded in BT.2020, the display maps it to its panel" },
+                                { mode: "hdredid", label: "EDID", tip: "Encoded in this display's own primaries, mapped by the compositor. Try this if BT.2020 looks washed out" }
+                            ]
+                            delegate: Button {
+                                required property var modelData
+                                width: parent.cellWidth
+                                bordered: true
+                                selected: root.loaded && root.cmPreset === modelData.mode
+                                enabled: root.loaded && !root.busy && root.hdrActive
+                                text: modelData.label
+                                tooltipText: modelData.tip
+                                onClicked: root.setHdrPrimaries(modelData.mode)
+                            }
+                        }
+                    }
+
                     // A gamut is a primaries conversion, not a saturation knob:
                     // sRGB content is converted *into* those primaries, so on a display
                     // that honours the signal the picture should look the same, and on
@@ -777,8 +1184,11 @@ Panel {
                     // saturation moves a few percent (0.107 sRGB -> 0.092 wide at
                     // 8 bpc), which is why the buttons read as identical. Hyprland has
                     // no SDR saturation at all: only the HDR path below has one.
+                    // Hidden while HDR is on, where the primaries row above is
+                    // the one that applies.
                     Text {
                         width: parent.width
+                        visible: !root.hdrActive
                         text: "Colour space (SDR)"
                         textFormat: Text.PlainText
                         color: Util.alpha(Color.foreground, 0.7)
@@ -788,6 +1198,7 @@ Panel {
 
                     Row {
                         width: parent.width
+                        visible: !root.hdrActive
                         spacing: Style.space(6)
                         readonly property real cellWidth:
                             (width - spacing * (root.gamuts.length - 1)) / root.gamuts.length
@@ -803,6 +1214,42 @@ Panel {
                                 text: modelData.label
                                 tooltipText: modelData.tip + ". Picks SDR with this gamut."
                                 onClicked: root.setGamut(modelData.id)
+                            }
+                        }
+                    }
+
+                    // SDR transfer function (SDR only, hidden in HDR). How
+                    // untagged SDR surfaces are read: "default" follows the
+                    // global render:cm_sdr_eotf. Hyprland does not report it
+                    // back, so the buttons show this panel's last choice.
+                    Text {
+                        width: parent.width
+                        visible: !root.hdrActive
+                        text: "SDR transfer (SDR)"
+                        textFormat: Text.PlainText
+                        color: Util.alpha(Color.foreground, 0.7)
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                    }
+
+                    Row {
+                        width: parent.width
+                        visible: !root.hdrActive
+                        spacing: Style.space(6)
+                        readonly property real cellWidth:
+                            (width - spacing * (root.sdrEotfs.length - 1)) / root.sdrEotfs.length
+
+                        Repeater {
+                            model: root.sdrEotfs
+                            delegate: Button {
+                                required property var modelData
+                                width: parent.cellWidth
+                                bordered: true
+                                selected: root.loaded && root.sdrEotf === modelData.id
+                                enabled: root.loaded && !root.busy
+                                text: modelData.label
+                                tooltipText: modelData.tip
+                                onClicked: root.setSdrEotf(modelData.id)
                             }
                         }
                     }
@@ -854,9 +1301,11 @@ Panel {
                         wrapMode: Text.WordWrap
                     }
 
-                    // -- SDR mapping, only meaningful while HDR is engaged
+                    // -- SDR mapping, only meaningful while HDR is engaged, so
+                    // hidden in SDR rather than shown disabled.
                     Text {
                         width: parent.width
+                        visible: root.hdrActive
                         text: "SDR white (HDR only) " + Number(root.sdrBrightness).toFixed(2)
                         textFormat: Text.PlainText
                         color: Util.alpha(Color.foreground, 0.7)
@@ -868,6 +1317,7 @@ Panel {
                         id: brightnessSlider
                         bar: root.bar
                         width: parent.width
+                        visible: root.hdrActive
                         minimum: 0.5
                         maximum: 2.0
                         step: 0.05
@@ -879,6 +1329,7 @@ Panel {
 
                     Text {
                         width: parent.width
+                        visible: root.hdrActive
                         text: "SDR saturation (HDR only) " + Number(root.sdrSaturation).toFixed(2)
                         textFormat: Text.PlainText
                         color: Util.alpha(Color.foreground, 0.7)
@@ -890,6 +1341,7 @@ Panel {
                         id: saturationSlider
                         bar: root.bar
                         width: parent.width
+                        visible: root.hdrActive
                         minimum: 0.5
                         maximum: 2.0
                         step: 0.05
@@ -901,15 +1353,49 @@ Panel {
 
                     Text {
                         width: parent.width
-                        text: root.hdrActive
-                            ? "SDR white and saturation only exist while the output is HDR: "
-                              + "they map SDR content into the HDR image. That mapping is the "
-                              + "only saturation control here; the gamut row only converts "
-                              + "primaries."
-                            : "Disabled: the output is SDR, and these two only shape SDR "
-                              + "content inside an HDR image. Hyprland has no SDR saturation "
-                              + "and the gamut row only converts primaries, so a saturated SDR "
-                              + "look means HDR above."
+                        visible: root.hdrActive
+                        text: "SDR white level (HDR only) " + Math.round(root.sdrMaxLuminance) + " nits"
+                        textFormat: Text.PlainText
+                        color: Util.alpha(Color.foreground, 0.7)
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                    }
+
+                    PanelSlider {
+                        id: whiteLevelSlider
+                        bar: root.bar
+                        width: parent.width
+                        visible: root.hdrActive
+                        minimum: 80
+                        maximum: 400
+                        step: 10
+                        value: root.sdrMaxLuminance
+                        enabled: root.loaded && root.hdrActive
+                        onMoved: function(v) { root.sdrMaxLuminance = v; sliderSettle.restart() }
+                        onReleased: function(v) { root.sdrMaxLuminance = v; root.rule({}) }
+                    }
+
+                    Button {
+                        width: parent.width
+                        bordered: true
+                        enabled: root.loaded && !root.busy
+                        text: "Restore this TV's best settings"
+                        tooltipText: root.hdrActive
+                            ? "Samsung GQ32Q50R HDR best: BT.2020, SDR white and saturation "
+                              + "back to 1.00, white level at 250 nits, TV told 310/300/0.06 nits"
+                            : "Samsung GQ32Q50R SDR best: sRGB, staying in SDR, with the "
+                              + "HDR sliders and values reset behind it"
+                        onClicked: root.restoreBestSettings()
+                    }
+
+                    Text {
+                        width: parent.width
+                        visible: root.hdrActive
+                        text: "SDR white, saturation and white level only exist while the output "
+                            + "is HDR: they map SDR content into the HDR image. White level is "
+                            + "where SDR white lands in nits; raise it toward this set's 300 "
+                            + "to match SDR brightness. That mapping is the only saturation "
+                            + "control here; the gamut row only converts primaries."
                         textFormat: Text.PlainText
                         color: Util.alpha(Color.foreground, 0.55)
                         font.family: Style.font.family
