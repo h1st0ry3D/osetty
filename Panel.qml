@@ -913,23 +913,63 @@ Panel {
     Process {
         id: resetRead
         running: false
-        command: ["cat", root.savePath]
+        // File, shared state and the live monitor list in one run: the other
+        // displays' blocks are rebuilt from what they run now, so the reload
+        // after writing cannot change them.
+        command: ["bash", "-c",
+            "cat '" + root.savePath + "' 2>/dev/null"
+            + "; printf '\\n__OSETTY_STATE__\\n'; cat '" + root.stateFile + "' 2>/dev/null"
+            + "; printf '\\n__OSETTY_MONITORS__\\n'; hyprctl monitors all -j"]
         stdout: StdioCollector {
             id: resetFile
             waitForEnd: true
         }
         onExited: function(code) {
-            root.writeDefaults(code === 0 ? String(resetFile.text || "") : "")
+            var stateMarker = "__OSETTY_STATE__"
+            var monitorMarker = "__OSETTY_MONITORS__"
+            var text = String(resetFile.text || "")
+            var monitorsAt = text.indexOf(monitorMarker)
+            var beforeMonitors = monitorsAt >= 0 ? text.substring(0, monitorsAt) : text
+            var monitorsText = monitorsAt >= 0 ? text.substring(monitorsAt + monitorMarker.length) : ""
+            var stateAt = beforeMonitors.indexOf(stateMarker)
+            var fileText = stateAt >= 0 ? beforeMonitors.substring(0, stateAt) : beforeMonitors
+            var stateText = stateAt >= 0 ? beforeMonitors.substring(stateAt + stateMarker.length) : ""
+            root.adoptSelection(stateText)
+            var list = []
+            try { list = JSON.parse(monitorsText) } catch (e) { list = [] }
+            if (Array.isArray(list) && list.length > 0) {
+                root.outputs = list.filter(function(m) {
+                    return m && m.name && !m.disabled && String(m.description || "") !== ""
+                })
+            }
+            root.writeDefaults(fileText)
         }
     }
 
     // Write the file without this display's block, keeping every other block,
     // then reload so the system's defaults apply to it again.
     function writeDefaults(existingText) {
+        // Every connected display but the one being reset, from its live values;
+        // only a display that is not connected keeps its old block. Keeping the
+        // file text of a connected display would apply whatever it said last,
+        // which is how a reset here could turn the other display to SDR.
         var kept = []
-        var blocks = root.preservedBlocks(existingText)
-        for (var name in blocks) {
-            if (name !== root.outputName) kept.push(blocks[name])
+        var connected = {}
+        for (var i = 0; i < root.outputs.length; i++) {
+            var monitor = root.outputs[i]
+            if (monitor.name === root.outputName) {
+                connected[monitor.name] = true
+                continue
+            }
+            kept.push(root.blockForOutput(monitor))
+            connected[monitor.name] = true
+        }
+        var preserved = root.preservedBlocks(existingText)
+        for (var name in preserved) {
+            if (!connected[name]) {
+                kept.push(preserved[name])
+                connected[name] = true
+            }
         }
         var text = "-- Written by Osetty's Save button: one rule per display, re-applied on\n"
             + "-- every Hyprland start. Saving keeps the other displays' blocks.\n"

@@ -242,7 +242,13 @@ is used. **Restore HDR default settings** (shown in HDR) does the same cleanup
 but keeps HDR on, sending only `cm = "hdr"` with the sliders at `1.00` and no
 nits or metadata fields, so the SDR-to-HDR mapping is Hyprland's own default
 (80 nit white, 0.2 nit black, no display overrides) rather than any number from
-here. Other displays' blocks are kept in both cases.
+here.
+
+Neither button touches the other display. Writing the file makes Hyprland
+reload it, so the other connected displays' blocks are rebuilt from what they
+are running at that moment, not from what the file said before; a display that
+is not connected keeps its old block. Without that, resetting one display could
+apply a stale block to another and change its mode.
 
 - `sdr_min_luminance` and `sdr_max_luminance` are where SDR black and white
   land in nits. Set the white level here, and leave `sdrbrightness` at `1.00`:
