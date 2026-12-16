@@ -182,6 +182,12 @@ Omarchy's own monitor panel updates the buttons too. `mirror` is sent only when
 one of these actions changes it: Hyprland keeps the existing mirror when the
 field is omitted, so moving a slider on the mirrored display cannot undo it.
 
+Saved monitor rules are written per connector name (`HDMI-A-1`, `DP-1`).
+Swapping the cables between GPU ports reuses those names for the other display,
+so old blocks then apply to the wrong screen and the remembered per-display
+state no longer matches; after swapping cables, select the display again and
+press Save (or migrate the blocks/state) to re-bind them.
+
 A caveat that matters for scripting: while one display mirrors another,
 `hyprctl monitors -j` lists only the source. The panel, Save and these actions
 all use `hyprctl monitors all -j` so the mirrored display stays visible.

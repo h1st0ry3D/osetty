@@ -1903,7 +1903,8 @@ Panel {
                                     bordered: true
                                     selected: root.outputName === modelData.name
                                     text: modelData.name
-                                    tooltipText: modelData.name + ", "
+                                    tooltipText: modelData.name + " · "
+                                        + modelData.description + " · "
                                         + modelData.width + "x" + modelData.height
                                     onClicked: root.selectOutput(modelData.name)
                                 }
