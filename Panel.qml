@@ -2338,14 +2338,23 @@ Panel {
                         }
                     }
 
-                    Toggle {
+                    Button {
                         width: parent.width
-                        label: "Adaptive sync (VRR)"
-                        checked: root.vrrOn
+                        bordered: true
+                        leftAlign: true
+                        selected: root.vrrOn
                         enabled: root.loaded && !root.busy
-                        foreground: Color.foreground
-                        fontFamily: Style.font.family
+                        text: "Adaptive sync (VRR)"
                         onClicked: root.toggleVrr()
+
+                        ToggleSwitch {
+                            anchors.right: parent.right
+                            anchors.rightMargin: Style.spacing.controlPaddingX
+                            anchors.verticalCenter: parent.verticalCenter
+                            checked: root.vrrOn
+                            foreground: Color.foreground
+                            interactive: false
+                        }
                     }
 
                     // -- mirror or extend, only with a second display
