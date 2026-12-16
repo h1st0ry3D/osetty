@@ -1786,11 +1786,9 @@ Panel {
         open: root.opened
         focusTarget: keyCatcher
         contentWidth: dropdown.fittedContentWidth(Style.space(340))
-        // Fixed height on purpose: following the loaded content made the card open
-        // at zero height and grow late, and re-deriving the height right after
-        // opening is the resize path that has aborted Qt Wayland before. The
-        // sections scroll inside instead.
-        contentHeight: dropdown.fittedContentHeight(Style.space(920), Style.space(920))
+        // Fit the card to the content, capped by the screen height. The
+        // sections still scroll if a display has more controls than fit.
+        contentHeight: dropdown.fittedContentHeight(col.implicitHeight)
 
         PanelKeyCatcher {
             id: keyCatcher
@@ -1958,19 +1956,6 @@ Panel {
 
                     Text {
                         width: parent.width
-                        visible: root.audioOutputs.length > 0
-                        text: "Both connected HDMI displays are listed: the GPU exposes one "
-                            + "HDMI audio port at a time, so picking the other one switches its "
-                            + "audio port and moves playing streams there."
-                        textFormat: Text.PlainText
-                        color: Util.alpha(Color.foreground, 0.55)
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
-                        wrapMode: Text.WordWrap
-                    }
-
-                    Text {
-                        width: parent.width
                         visible: root.audioProblem !== ""
                         text: root.audioProblem
                         textFormat: Text.PlainText
@@ -2022,17 +2007,6 @@ Panel {
                         }
                     }
 
-                    Text {
-                        width: parent.width
-                        visible: root.loaded
-                        text: "Preset " + root.cmPreset + " · " + root.pixelFormat
-                        textFormat: Text.PlainText
-                        color: Util.alpha(Color.foreground, 0.55)
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
-                        wrapMode: Text.WordWrap
-                    }
-
                     // HDR primaries (HDR only, hidden in SDR). BT.2020 leaves the
                     // gamut mapping to the display; EDID maps in the compositor to
                     // the panel's own primaries. Only the display can tell them
@@ -2040,7 +2014,7 @@ Panel {
                     Text {
                         width: parent.width
                         visible: root.hdrActive
-                        text: "HDR primaries (HDR only)"
+                        text: "HDR primaries"
                         textFormat: Text.PlainText
                         color: Util.alpha(Color.foreground, 0.7)
                         font.family: Style.font.family
@@ -2083,7 +2057,7 @@ Panel {
                     Text {
                         width: parent.width
                         visible: !root.hdrActive
-                        text: "Colour space (SDR)"
+                        text: "Colour space"
                         textFormat: Text.PlainText
                         color: Util.alpha(Color.foreground, 0.7)
                         font.family: Style.font.family
@@ -2119,7 +2093,7 @@ Panel {
                     Text {
                         width: parent.width
                         visible: !root.hdrActive
-                        text: "SDR transfer (SDR)"
+                        text: "SDR transfer"
                         textFormat: Text.PlainText
                         color: Util.alpha(Color.foreground, 0.7)
                         font.family: Style.font.family
@@ -2150,7 +2124,7 @@ Panel {
 
                     Text {
                         width: parent.width
-                        text: "Bit depth (SDR and HDR)"
+                        text: "Bit depth"
                         textFormat: Text.PlainText
                         color: Util.alpha(Color.foreground, 0.7)
                         font.family: Style.font.family
@@ -2179,28 +2153,12 @@ Panel {
                         }
                     }
 
-                    Text {
-                        width: parent.width
-                        text: root.hdrActive && root.bitDepth === 8
-                            ? "8 bpc under HDR works, but leaves HDR little precision: "
-                              + "gradients band. 10 bpc is the usual choice here."
-                            : root.selectedMode === "auto"
-                              ? "auto follows the depth: 8 bpc resolves to sRGB, 10 bpc to "
-                                + "wide gamut."
-                              : "Independent of HDR: an SDR output runs at 8 or 10 bpc too."
-                        textFormat: Text.PlainText
-                        color: Util.alpha(Color.foreground, 0.55)
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
-                        wrapMode: Text.WordWrap
-                    }
-
                     // -- SDR mapping, only meaningful while HDR is engaged, so
                     // hidden in SDR rather than shown disabled.
                     Text {
                         width: parent.width
                         visible: root.hdrActive
-                        text: "SDR white (HDR only) " + Number(root.sdrBrightness).toFixed(2)
+                        text: "SDR white " + Number(root.sdrBrightness).toFixed(2)
                         textFormat: Text.PlainText
                         color: Util.alpha(Color.foreground, 0.7)
                         font.family: Style.font.family
@@ -2224,7 +2182,7 @@ Panel {
                     Text {
                         width: parent.width
                         visible: root.hdrActive
-                        text: "SDR saturation (HDR only) " + Number(root.sdrSaturation).toFixed(2)
+                        text: "SDR saturation " + Number(root.sdrSaturation).toFixed(2)
                         textFormat: Text.PlainText
                         color: Util.alpha(Color.foreground, 0.7)
                         font.family: Style.font.family
@@ -2248,7 +2206,7 @@ Panel {
                     Text {
                         width: parent.width
                         visible: root.hdrActive
-                        text: "SDR white level (HDR only) " + Math.round(root.sdrMaxLuminance) + " nits"
+                        text: "SDR white level " + Math.round(root.sdrMaxLuminance) + " nits"
                         textFormat: Text.PlainText
                         color: Util.alpha(Color.foreground, 0.7)
                         font.family: Style.font.family
@@ -2294,21 +2252,6 @@ Panel {
                         onClicked: root.restoreHdrDefaults()
                     }
 
-                    Text {
-                        width: parent.width
-                        visible: root.hdrActive
-                        text: "SDR white, saturation and white level only exist while the output "
-                            + "is HDR: they map SDR content into the HDR image. White level is "
-                            + "where SDR white lands in nits; raise it toward this set's 300 "
-                            + "to match SDR brightness. That mapping is the only saturation "
-                            + "control here; the gamut row only converts primaries."
-                        textFormat: Text.PlainText
-                        color: Util.alpha(Color.foreground, 0.55)
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
-                        wrapMode: Text.WordWrap
-                    }
-
                     PanelSeparator { foreground: Color.foreground }
 
                     // -- resolution section
@@ -2350,20 +2293,6 @@ Panel {
                         }
                     }
 
-                    Text {
-                        width: parent.width
-                        text: root.loaded
-                            ? "Refresh rate follows the size: " + root.modeHz
-                              + " Hz is kept when it is offered, else the fastest one is used."
-                            : ""
-                        visible: root.loaded
-                        textFormat: Text.PlainText
-                        color: Util.alpha(Color.foreground, 0.55)
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
-                        wrapMode: Text.WordWrap
-                    }
-
                     PanelSeparator { foreground: Color.foreground }
 
                     // -- refresh rate section
@@ -2371,18 +2300,6 @@ Panel {
                         text: "Refresh rate"
                         foreground: Color.foreground
                         fontFamily: Style.font.family
-                    }
-
-                    Text {
-                        width: parent.width
-                        text: root.loaded
-                            ? "Now " + root.modeHz + " Hz at " + root.modeWidth + "x" + root.modeHeight
-                            : "Reading the display..."
-                        textFormat: Text.PlainText
-                        color: Util.alpha(Color.foreground, 0.7)
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
-                        wrapMode: Text.WordWrap
                     }
 
                     Row {
@@ -2411,23 +2328,9 @@ Panel {
                         }
                     }
 
-                    Text {
-                        width: parent.width
-                        text: "Offered here: " + (root.rates.length > 0
-                            ? root.rates.join(", ") + " Hz" : "none")
-                        textFormat: Text.PlainText
-                        color: Util.alpha(Color.foreground, 0.55)
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
-                        wrapMode: Text.WordWrap
-                    }
-
                     Toggle {
                         width: parent.width
                         label: "Adaptive sync (VRR)"
-                        description: root.vrrOn
-                            ? "Engaged. VRR follows the panel's own range"
-                            : "Off. Some panels flicker with VRR in the desktop"
                         checked: root.vrrOn
                         enabled: root.loaded && !root.busy
                         foreground: Color.foreground
@@ -2555,35 +2458,6 @@ Panel {
                         }
                     }
 
-                    Text {
-                        width: parent.width
-                        visible: root.canArrange
-                        text: root.displayMode === "mirror"
-                            ? "The display that is not primary mirrors the primary, at the "
-                              + "primary's resolution. Mirror is the default for a TV or a "
-                              + "projector."
-                            : "Both displays are one desktop: the primary sits on the "
-                              + root.arrangement + " of the other, and each keeps its own "
-                              + "resolution."
-                        textFormat: Text.PlainText
-                        color: Util.alpha(Color.foreground, 0.55)
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
-                        wrapMode: Text.WordWrap
-                    }
-
-                    Text {
-                        width: parent.width
-                        text: "Changes apply straight away but live only until the next "
-                            + "hyprctl reload or restart, which re-applies the config. The save "
-                            + "button in the header writes them to ~/.config/hypr/osetty.lua, "
-                            + "which monitors.lua loads last."
-                        textFormat: Text.PlainText
-                        color: Util.alpha(Color.foreground, 0.55)
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
-                        wrapMode: Text.WordWrap
-                    }
                 }
             }
         }

@@ -372,7 +372,7 @@ only reaches first-party bar widgets.
 ## Adding another section
 
 Each section is a `PanelSectionHeader` plus rows in the one `Column` in
-`Panel.qml`, and a `hl.monitor` (or other `hl.*`) call in a setter. Panel height
-is fixed at `Style.space(700)` on purpose: deriving it from loaded content made
-the card open at zero height, and re-deriving it right after opening is the
-resize path that has aborted Qt Wayland. Longer sections scroll.
+`Panel.qml`, and a `hl.monitor` (or other `hl.*`) call in a setter. The card
+fits the content height, capped by the screen's available card height, so the
+usual controls all show without scrolling; sections longer than a full screen
+scroll inside.
