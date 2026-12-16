@@ -558,6 +558,7 @@ Panel {
             + ', sdrsaturation = ' + Number(saturation).toFixed(2)
             + ', vrr = ' + (vrr ? 1 : 0)
             + ', sdr_eotf = "' + root.sdrEotf + '"'
+            + root.hdrSupportInline(cm)
             + (mirror !== null ? ', mirror = "' + root.escapeOutput(mirror) + '"' : '')
             + hdrFields
             + ' })'
@@ -572,6 +573,29 @@ Panel {
         }
         applyProcess.command = ["hyprctl", "eval", expr]
         applyProcess.running = true
+    }
+
+    function inlineHdrFields(cm, cal) {
+        var lines = root.hdrFieldLines(cm, cal)
+        var out = ""
+        for (var i = 0; i < lines.length; i++) out += ", " + lines[i]
+        return out
+    }
+
+    // Hyprland 0.57 on NVIDIA can start an HDR-capable display black (or drop
+    // the signal) when a saved rule leaves HDR support on auto while asking for
+    // SDR. An explicit SDR preset turns HDR support off for that rule; HDR and
+    // auto put it back on auto (0), so the display follows its EDID again.
+    function supportsHdrOutput(cm) {
+        return cm === "auto" || cm === "hdr" || cm === "hdredid"
+    }
+
+    function hdrSupportLine(cm) {
+        return "supports_hdr = " + (root.supportsHdrOutput(cm) ? "0" : "-1")
+    }
+
+    function hdrSupportInline(cm) {
+        return ", supports_hdr = " + (root.supportsHdrOutput(cm) ? "0" : "-1")
     }
 
     function isPrimary(name) {
@@ -666,33 +690,41 @@ Panel {
 
     readonly property bool canArrange: root.outputs.length > 1
 
-    // The same rule for the display the panel is not showing: its live fields,
-    // with only position and mirror overridden.
-    // A rule for any display that is not the panel's, from its live values with
-    // only position and mirror overridden. Used for the primary too, which may
-    // be the display the panel is not showing.
+    // A rule for any display (including the primary, which may not be the one
+    // the panel is showing), from its live values with only position and mirror
+    // overridden. Returns the expression so layout changes can send several in
+    // one eval.
     function applyFor(monitor, overrides) {
-        if (!monitor) return
+        if (!monitor) return ""
         var o = overrides || {}
         var rec = root.ownChoiceFor(monitor.name)
         var eotf = typeof rec.eotf === "string" ? rec.eotf : "default"
+        var cm = String(monitor.colorManagementPreset || "srgb")
+        var cal = rec.cal && typeof rec.cal === "object" ? rec.cal : {
+            "sdrMinLuminance": Number(monitor.sdrMinLuminance),
+            "sdrMaxLuminance": Number(monitor.sdrMaxLuminance),
+            "maxLuminance": 0,
+            "maxAvgLuminance": 0,
+            "minLuminance": 0
+        }
         var mirror = o.mirror !== undefined ? String(o.mirror)
             : root.mirrorName(monitor.mirrorOf)
         var position = o.position !== undefined ? o.position
             : (Number(monitor.x) || 0) + "x" + (Number(monitor.y) || 0)
-        var expr = 'hl.monitor({ output = "' + root.escapeOutput(monitor.name)
+        return 'hl.monitor({ output = "' + root.escapeOutput(monitor.name)
             + '", mode = "' + root.modeStringFor(monitor)
             + '", position = "' + position
             + '", scale = ' + (Number(monitor.scale) || 1)
             + ', bitdepth = ' + (String(monitor.currentFormat || "").indexOf("2101010") >= 0 ? 10 : 8)
-            + ', cm = "' + String(monitor.colorManagementPreset || "srgb") + '"'
+            + ', cm = "' + cm + '"'
             + ', sdrbrightness = ' + (Number(monitor.sdrBrightness) || 1).toFixed(2)
             + ', sdrsaturation = ' + (Number(monitor.sdrSaturation) || 1).toFixed(2)
             + ', vrr = ' + (monitor.vrr === true ? 1 : 0)
             + ', sdr_eotf = "' + eotf + '"'
+            + root.hdrSupportInline(cm)
             + ', mirror = "' + root.escapeOutput(mirror) + '"'
+            + root.inlineHdrFields(cm, cal)
             + ' })'
-        root.sendRule(expr)
     }
 
     function otherThan(name) {
@@ -703,23 +735,53 @@ Panel {
     }
 
     // Mirror: the primary stays as it is and the other display mirrors it,
-    // whichever of them the panel happens to be showing.
+    // whichever of them the panel happens to be showing. Both rules travel in
+    // one `hyprctl eval`, like Omarchy's own monitor layout script: two evals
+    // make the displays pass through a half-moved state, where they overlap or
+    // stop mirroring for a frame and Hyprland warns about the overlap.
     function applyMirror() {
         var primary = root.primaryMonitor()
         var other = primary ? root.otherThan(primary.name) : null
         if (!primary || !other) return
         root.displayMode = "mirror"
-        root.applyFor(primary, { mirror: "" })
-        root.applyFor(other, { mirror: primary.name })
+        root.runLayoutEvals([
+            root.applyFor(primary, { mirror: "" }) + " "
+                + root.applyFor(other, { mirror: primary.name })
+        ])
     }
 
     function setPrimary(name) {
         if (!root.outputName) return
-        root.primaryOutput = String(name)
+        var wanted = String(name)
+        var previous = root.primaryOutput
+        if (wanted === previous) return
+        root.primaryOutput = wanted
         root.saveState()
         root.withFreshOutputs(function() {
-            if (root.displayMode === "mirror") root.applyMirror()
-            else root.applyArrangement(root.arrangement)
+            if (root.outputs.length < 2) return
+            if (root.displayMode === "mirror") {
+                var primary = root.primaryMonitor()
+                var other = primary ? root.otherThan(primary.name) : null
+                if (!primary || !other) return
+                root.displayMode = "mirror"
+                // Hyprland refuses to make a display mirror the one that is
+                // currently mirroring it until the old mirror is cleared.
+                // First clear it in one eval with a side-by-side position so
+                // the displays never overlap, then set the new mirror.
+                if (previous !== "" && other.name === previous) {
+                    var slot = root.logicalWidthOf(primary)
+                    var first = root.applyFor(primary, { mirror: "", position: "0x0" })
+                        + " " + root.applyFor(other, { mirror: "", position: slot + "x0" })
+                    root.runLayoutEvals([
+                        first,
+                        root.applyFor(other, { mirror: primary.name, position: "0x0" })
+                    ])
+                } else {
+                    root.applyMirror()
+                }
+            } else {
+                root.applyArrangement(root.arrangement)
+            }
         })
     }
 
@@ -776,8 +838,44 @@ Panel {
         var otherWidth = Math.round(Number(other.width) / (Number(other.scale) || 1))
         var primaryPosition = side === "left" ? "0x0" : otherWidth + "x0"
         var otherPosition = side === "left" ? primaryWidth + "x0" : "0x0"
-        root.applyFor(primary, { mirror: "", position: primaryPosition })
-        root.applyFor(other, { mirror: "", position: otherPosition })
+        root.runLayoutEvals([
+            root.applyFor(primary, { mirror: "", position: primaryPosition }) + " "
+                + root.applyFor(other, { mirror: "", position: otherPosition })
+        ])
+    }
+
+    // A layout change moves or resizes the outputs, which makes their layer
+    // surfaces reconfigure. Close the panel and let its fade-out finish before
+    // touching the monitors: Qt Wayland can crash while reconfiguring a mapped
+    // window during an output change. Calls with the panel closed (IPC) run at
+    // once; each entry is one `hyprctl eval`.
+    property var pendingLayoutEvals: []
+
+    function runLayoutEvals(evals) {
+        if (!evals || evals.length === 0) return
+        if (root.opened) {
+            root.pendingLayoutEvals = evals
+            root.close()
+            layoutCloseTimer.restart()
+            return
+        }
+        for (var i = 0; i < evals.length; i++) root.sendRule(evals[i])
+    }
+
+    Timer {
+        id: layoutCloseTimer
+        interval: 200
+        repeat: false
+        onTriggered: {
+            // Do not move outputs under a panel reopened during the wait.
+            if (root.opened) {
+                layoutCloseTimer.restart()
+                return
+            }
+            var evals = root.pendingLayoutEvals
+            root.pendingLayoutEvals = []
+            for (var i = 0; i < evals.length; i++) root.sendRule(evals[i])
+        }
     }
 
     // Rules wait here when another is already running. Several registers can be
@@ -1115,7 +1213,8 @@ Panel {
             "sdrbrightness = " + Number(root.sdrBrightness).toFixed(2),
             "sdrsaturation = " + Number(root.sdrSaturation).toFixed(2),
             "vrr = " + (root.vrrOn ? 1 : 0),
-            "sdr_eotf = \"" + root.sdrEotf + "\""
+            "sdr_eotf = \"" + root.sdrEotf + "\"",
+            root.hdrSupportLine(cm)
         ]
         // A display that mirrors another keeps doing so after a reload.
         for (var i = 0; i < root.outputs.length; i++) {
@@ -1155,7 +1254,8 @@ Panel {
             "sdrbrightness = " + Number(Number(monitor.sdrBrightness) || 1).toFixed(2),
             "sdrsaturation = " + Number(Number(monitor.sdrSaturation) || 1).toFixed(2),
             "vrr = " + (monitor.vrr === true ? 1 : 0),
-            "sdr_eotf = \"" + eotf + "\""
+            "sdr_eotf = \"" + eotf + "\"",
+            root.hdrSupportLine(cm)
         ]
         // A display that mirrors another keeps doing so after a reload.
         var mirrored = o.mirror !== undefined ? String(o.mirror) : root.mirrorName(monitor.mirrorOf)

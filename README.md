@@ -110,6 +110,26 @@ Practical split: **HDR** for the desktop (the saturated look), **SDR** for
 fullscreen games that go flat when tonemapped into an HDR output. Both are one
 button in the panel.
 
+## Stability on display changes
+
+Layout changes send all the rules of one step in one `hyprctl eval` (mirror
+and extend move both displays together), so they never pass through an
+overlapping half-moved state. Changing the primary display while mirrored first
+clears the old mirror with the two displays placed side by side, then makes the
+old primary mirror the new one; Hyprland refuses the swap in the other order.
+
+While the panel is open, a layout change closes it and waits 200ms for its
+fade-out before touching the outputs. Qt Wayland can crash
+(`QWaylandWindow::setGeometry`) when a mapped panel window is reconfigured
+during an output change; this was the source of the Quickshell crash
+notification when toggling Mirror, Extend or Primary.
+
+SDR rules explicitly write `supports_hdr = -1` (while HDR, `auto` and the HDR
+presets write `supports_hdr = 0`). On NVIDIA with Hyprland 0.57, an HDR-capable
+display left on HDR auto support can start or switch with a black/no-signal
+screen; turning HDR support off for explicit SDR output avoids that path.
+The chosen SDR gamut, bit depth, VRR and transfer function are unaffected.
+
 ## Saving
 
 A change applies straight away but lives only until the next `hyprctl reload` or
@@ -192,6 +212,7 @@ hl.monitor({
   sdrbrightness = 1.00,
   sdrsaturation = 1.00,
   vrr = 0,
+  supports_hdr = 0,
   sdr_min_luminance = 0.005,
   sdr_max_luminance = 250,
   max_luminance = 310,
