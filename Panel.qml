@@ -80,6 +80,8 @@ Panel {
     property var rates: []            // refresh rates offered at this resolution
     property bool loaded: false
     property string problem: ""
+    property bool menuOpen: false
+    property bool clearArmed: false
     // Every output pactl can switch to: active sinks plus the available but
     // inactive ports of each card. An Nvidia HDA card only exposes the HDMI
     // port of its active profile, so the other connected display is listed as
@@ -1306,6 +1308,57 @@ Panel {
         readSaveProcess.running = true
     }
 
+    // Right-click menu actions.
+    function restoreCurrentDefaults() {
+        if (!root.loaded) return
+        root.menuOpen = false
+        if (root.hdrActive) root.restoreHdrDefaults()
+        else root.restoreDefaults()
+    }
+
+    function clearStoredSettings() {
+        if (clearStoredProcess.running) return
+        root.menuOpen = false
+        root.clearArmed = false
+        clearStoredProcess.running = true
+    }
+
+    Process {
+        id: clearStoredProcess
+        running: false
+        command: ["bash", "-c",
+            "rm -f -- '" + root.savePath + "' '" + root.stateFile + "'"]
+        onExited: function(code) {
+            if (code === 0) {
+                root.choiceMap = ({})
+                root.choiceAppliedFor = ""
+                root.selectedOutput = ""
+                root.primaryOutput = ""
+                root.clearPanelChoice()
+                root.problem = ""
+                root.saveStatus = "Cleared stored Osetty settings"
+                saveStatusTimer.restart()
+                reloadProcess.running = true
+            } else {
+                root.problem = "Could not clear stored Osetty settings."
+            }
+        }
+    }
+
+    Timer {
+        id: clearArmTimer
+        interval: 3000
+        repeat: false
+        onTriggered: root.clearArmed = false
+    }
+
+    onMenuOpenChanged: {
+        if (!root.menuOpen) {
+            root.clearArmed = false
+            clearArmTimer.stop()
+        }
+    }
+
     function writeSettings(existingText) {
         // The panel's display gets its record here too, so a save keeps its
         // `auto` choice and calibration for the next time it is shown.
@@ -1707,6 +1760,7 @@ Panel {
 
     onOpenedChanged: {
         if (root.opened) {
+            root.menuOpen = false
             root.refresh()
             root.refreshAudio()
         }
@@ -1750,6 +1804,8 @@ Panel {
         function resolution(width: int, height: int): void {
             root.setResolution(width, height)
         }
+        function restoreDisplayDefaults(): void { root.restoreCurrentDefaults() }
+        function clearStoredSettings(): void { root.clearStoredSettings() }
         function vrr(): void { root.toggleVrr() }
         function audioOutput(name: string): void {
             for (var i = 0; i < root.audioOutputs.length; i++) {
@@ -1780,7 +1836,58 @@ Panel {
               + ", " + (root.hdrMode === "hdr" ? "HDR" : root.hdrMode === "auto" ? "HDR auto" : "SDR")
               + ", " + root.bitDepth + "-bit" + (root.vrrOn ? ", VRR" : "")
             : "Osetty: settings"
-        onPressed: function(button) { root.toggle() }
+        onPressed: function(button) {
+            if (button === Qt.RightButton) {
+                if (root.opened) root.close()
+                root.menuOpen = !root.menuOpen
+                return
+            }
+            root.menuOpen = false
+            root.toggle()
+        }
+    }
+
+    // -- right-click menu ---------------------------------------------------
+    QtObject {
+        id: menuOwner
+        function close() { root.menuOpen = false }
+    }
+
+    PopupCard {
+        id: menuCard
+        anchorItem: button
+        owner: menuOwner
+        bar: root.bar
+        open: root.menuOpen
+        padding: Style.space(8)
+        contentWidth: menuCard.fittedContentWidth(Style.space(230))
+        contentHeight: menuCard.fittedContentHeight(menuColumn.implicitHeight)
+
+        Column {
+            id: menuColumn
+            width: parent.width
+            spacing: 0
+
+            PopupMenuRow {
+                text: "Restore default settings"
+                onTriggered: root.restoreCurrentDefaults()
+            }
+
+            PopupMenuRow {
+                text: root.clearArmed
+                    ? "Click again to clear stored settings"
+                    : "Clear stored settings"
+                onTriggered: {
+                    if (root.clearArmed) {
+                        clearArmTimer.stop()
+                        root.clearStoredSettings()
+                    } else {
+                        root.clearArmed = true
+                        clearArmTimer.restart()
+                    }
+                }
+            }
+        }
     }
 
     // -- panel --------------------------------------------------------------
@@ -1916,67 +2023,6 @@ Panel {
                         foreground: Color.foreground
                         visible: root.outputs.length > 1
                     }
-
-                    // -- audio output section
-                    PanelSectionHeader {
-                        text: "Audio output"
-                        foreground: Color.foreground
-                        fontFamily: Style.font.family
-                        fontSize: Style.font.subtitle
-                        font.bold: true
-                    }
-
-                    Column {
-                        width: parent.width
-                        spacing: Style.space(6)
-
-                        Repeater {
-                            model: root.audioOutputs
-                            delegate: Button {
-                                required property var modelData
-                                width: parent.width
-                                bordered: true
-                                leftAlign: true
-                                selected: modelData.selected === true
-                                enabled: !root.audioBusy
-                                text: modelData.label
-                                tooltipText: {
-                                    var tip = modelData.selected
-                                        ? "Playing through " + modelData.detail
-                                        : "Switch to " + modelData.detail
-                                    if (modelData.sink === "" && modelData.profile !== "")
-                                        tip += "\nSwitches the card's port profile for this output."
-                                    return tip
-                                }
-                                onClicked: root.selectAudioOutput(modelData)
-                            }
-                        }
-                    }
-
-                    Text {
-                        width: parent.width
-                        visible: root.audioOutputs.length === 0
-                        text: root.audioLoaded
-                            ? "No audio outputs found."
-                            : "Reading audio outputs..."
-                        textFormat: Text.PlainText
-                        color: Util.alpha(Color.foreground, 0.55)
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
-                    }
-
-                    Text {
-                        width: parent.width
-                        visible: root.audioProblem !== ""
-                        text: root.audioProblem
-                        textFormat: Text.PlainText
-                        color: "#f44"
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.bodySmall
-                        wrapMode: Text.WordWrap
-                    }
-
-                    PanelSeparator { foreground: Color.foreground }
 
                     // -- monitor section
                     PanelSectionHeader {
@@ -2498,6 +2544,67 @@ Panel {
                         }
                     }
 
+
+                    PanelSeparator { foreground: Color.foreground }
+
+                    // -- audio output section
+                    PanelSectionHeader {
+                        text: "Audio output"
+                        foreground: Color.foreground
+                        fontFamily: Style.font.family
+                        fontSize: Style.font.subtitle
+                        font.bold: true
+                    }
+
+                    Column {
+                        width: parent.width
+                        spacing: Style.space(6)
+
+                        Repeater {
+                            model: root.audioOutputs
+                            delegate: Button {
+                                required property var modelData
+                                width: parent.width
+                                bordered: true
+                                leftAlign: true
+                                selected: modelData.selected === true
+                                enabled: !root.audioBusy
+                                text: modelData.label
+                                tooltipText: {
+                                    var tip = modelData.selected
+                                        ? "Playing through " + modelData.detail
+                                        : "Switch to " + modelData.detail
+                                    if (modelData.sink === "" && modelData.profile !== "")
+                                        tip += "\nSwitches the card's port profile for this output."
+                                    return tip
+                                }
+                                onClicked: root.selectAudioOutput(modelData)
+                            }
+                        }
+                    }
+
+                    Text {
+                        width: parent.width
+                        visible: root.audioOutputs.length === 0
+                        text: root.audioLoaded
+                            ? "No audio outputs found."
+                            : "Reading audio outputs..."
+                        textFormat: Text.PlainText
+                        color: Util.alpha(Color.foreground, 0.55)
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                    }
+
+                    Text {
+                        width: parent.width
+                        visible: root.audioProblem !== ""
+                        text: root.audioProblem
+                        textFormat: Text.PlainText
+                        color: "#f44"
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.bodySmall
+                        wrapMode: Text.WordWrap
+                    }
                 }
             }
         }

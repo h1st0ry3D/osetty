@@ -308,6 +308,17 @@ mode, so the file keeps following the display; a resolution picked in the panel
 that is not preferred is written out explicitly. Verified: change anything, do
 not save, run `hyprctl reload` — the saved values come back.
 
+## Right-click menu
+
+Right-clicking the gear opens a small menu with:
+
+- **Restore default settings** — runs the same restore-defaults action as the
+  panel for the display currently selected (SDR or HDR defaults, matching its
+  current mode).
+- **Clear stored settings** — asks for a second click, then removes
+  `~/.config/hypr/osetty.lua` and `~/.local/state/osetty/state.json` and reloads
+  Hyprland, returning every display to Omarchy/Hyprland's own defaults.
+
 ## Audio output
 
 The **Audio output** section lists every output pactl can switch to, including
@@ -350,6 +361,8 @@ omarchy-shell h1st0ry3d.osetty.actions hdrOn
 omarchy-shell h1st0ry3d.osetty.actions hdrOff
 omarchy-shell h1st0ry3d.osetty.actions restoreDefaults
 omarchy-shell h1st0ry3d.osetty.actions restoreHdrDefaults
+omarchy-shell h1st0ry3d.osetty.actions restoreDisplayDefaults
+omarchy-shell h1st0ry3d.osetty.actions clearStoredSettings
 omarchy-shell h1st0ry3d.osetty.actions hdrPrimaries hdredid
 omarchy-shell h1st0ry3d.osetty.actions sdrWhiteLevel 300
 omarchy-shell h1st0ry3d.osetty.actions gamut dp3
