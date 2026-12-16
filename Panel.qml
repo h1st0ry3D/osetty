@@ -1681,9 +1681,15 @@ Panel {
         root.rule({ mode: root.modeWidth + "x" + root.modeHeight + "@" + hz })
     }
 
+    function setVrr(on) {
+        var next = on === true
+        if (root.vrrOn === next) return
+        root.vrrOn = next
+        root.rule({ vrr: next })
+    }
+
     function toggleVrr() {
-        root.vrrOn = !root.vrrOn
-        root.rule({ vrr: root.vrrOn })
+        root.setVrr(!root.vrrOn)
     }
 
     function selectOutput(name) {
@@ -2338,22 +2344,34 @@ Panel {
                         }
                     }
 
-                    Button {
-                        width: parent.width
-                        bordered: true
-                        leftAlign: true
-                        selected: root.vrrOn
-                        enabled: root.loaded && !root.busy
-                        text: "Adaptive sync (VRR)"
-                        onClicked: root.toggleVrr()
+                    PanelSectionHeader {
+                        text: "Adaptive sync"
+                        foreground: Color.foreground
+                        fontFamily: Style.font.family
+                        fontSize: Style.font.subtitle
+                        font.bold: true
+                    }
 
-                        ToggleSwitch {
-                            anchors.right: parent.right
-                            anchors.rightMargin: Style.spacing.controlPaddingX
-                            anchors.verticalCenter: parent.verticalCenter
-                            checked: root.vrrOn
-                            foreground: Color.foreground
-                            interactive: false
+                    Row {
+                        width: parent.width
+                        spacing: Style.space(6)
+                        readonly property real cellWidth: (width - spacing) / 2
+
+                        Repeater {
+                            model: [
+                                { on: false, label: "Fixed", tip: "Fixed refresh rate, no adaptive sync" },
+                                { on: true, label: "VRR", tip: "Variable refresh rate, following the display's range" }
+                            ]
+                            delegate: Button {
+                                required property var modelData
+                                width: parent.cellWidth
+                                bordered: true
+                                selected: root.loaded && root.vrrOn === modelData.on
+                                enabled: root.loaded && !root.busy
+                                text: modelData.label
+                                tooltipText: modelData.tip
+                                onClicked: root.setVrr(modelData.on)
+                            }
                         }
                     }
 
