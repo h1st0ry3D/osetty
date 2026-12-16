@@ -1878,6 +1878,8 @@ Panel {
                             text: "Display"
                             foreground: Color.foreground
                             fontFamily: Style.font.family
+                            fontSize: Style.font.subtitle
+                            font.bold: true
                         }
 
                         Row {
@@ -1913,6 +1915,8 @@ Panel {
                         text: "Audio output"
                         foreground: Color.foreground
                         fontFamily: Style.font.family
+                        fontSize: Style.font.subtitle
+                        font.bold: true
                     }
 
                     Column {
@@ -1972,6 +1976,8 @@ Panel {
                         text: "Monitor"
                         foreground: Color.foreground
                         fontFamily: Style.font.family
+                        fontSize: Style.font.subtitle
+                        font.bold: true
                     }
 
                     Text {
@@ -2259,6 +2265,8 @@ Panel {
                         text: "Resolution"
                         foreground: Color.foreground
                         fontFamily: Style.font.family
+                        fontSize: Style.font.subtitle
+                        font.bold: true
                     }
 
                     Row {
@@ -2300,6 +2308,8 @@ Panel {
                         text: "Refresh rate"
                         foreground: Color.foreground
                         fontFamily: Style.font.family
+                        fontSize: Style.font.subtitle
+                        font.bold: true
                     }
 
                     Row {
@@ -2349,6 +2359,8 @@ Panel {
                         visible: root.canArrange
                         foreground: Color.foreground
                         fontFamily: Style.font.family
+                        fontSize: Style.font.subtitle
+                        font.bold: true
                     }
 
                     // Which display is the primary: the one the other mirrors,
