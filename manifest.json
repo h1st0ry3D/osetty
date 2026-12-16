@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "h1st0ry3d.osetty",
   "name": "Osetty",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "h1st0ry3d",
   "license": "MIT",
-  "description": "Omarchy plugin for some quick settings like monitor refresh rate, colors & HDR.",
+  "description": "Omarchy plugin for some quick settings like monitor refresh rate, colors, HDR and audio output.",
   "kinds": [
     "bar-widget",
     "panel"

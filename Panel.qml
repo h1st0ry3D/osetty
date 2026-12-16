@@ -80,6 +80,15 @@ Panel {
     property var rates: []            // refresh rates offered at this resolution
     property bool loaded: false
     property string problem: ""
+    // Every output pactl can switch to: active sinks plus the available but
+    // inactive ports of each card. An Nvidia HDA card only exposes the HDMI
+    // port of its active profile, so the other connected display is listed as
+    // a port whose selection switches the card profile.
+    property var audioOutputs: []
+    property bool audioLoaded: false
+    property bool audioRefreshPending: false
+    property string audioProblem: ""
+    readonly property bool audioBusy: audioSwitchProcess.running
 
     readonly property int bitDepth: root.pixelFormat.indexOf("2101010") >= 0 ? 10 : 8
 
@@ -1363,6 +1372,200 @@ Panel {
         onTriggered: root.saveStatus = ""
     }
 
+    // -- audio --------------------------------------------------------------
+    // The shell's own audio applet lists PipeWire sinks, and an Nvidia HDA card
+    // only exposes the ports of its active profile: picking an HDMI port is a
+    // card profile switch. This list starts from pactl's cards and offers every
+    // available port, active or not, beside any other active sink (S/PDIF, a
+    // USB headset, ...). Selecting an inactive port switches the card profile,
+    // waits for its sink, makes it the default and moves playing streams.
+    readonly property string audioSwitchScript: [
+        "set -u",
+        "card=\"$1\"; profile=\"$2\"; sink=\"$3\"",
+        "if [ -n \"$sink\" ]; then",
+        "  target=\"$sink\"",
+        "  pactl set-default-sink \"$target\" || exit 1",
+        "else",
+        "  if [ -z \"$card\" ] || [ -z \"$profile\" ]; then exit 2; fi",
+        "  pactl set-card-profile \"$card\" \"$profile\" || exit 1",
+        "  base=${card/#alsa_card./alsa_output.}",
+        "  p=${profile#output:}",
+        "  p=${p%%+*}",
+        "  target=\"$base.$p\"",
+        "  i=0",
+        "  while [ \"$i\" -lt 60 ]; do",
+        "    if pactl list short sinks | awk -v t=\"$target\" '$2 == t { found = 1 } END { exit !found }'; then break; fi",
+        "    sleep 0.05",
+        "    i=$((i + 1))",
+        "  done",
+        "  pactl set-default-sink \"$target\" || exit 1",
+        "fi",
+        "pactl list short sink-inputs | awk '{ print $1 }' | while IFS= read -r id; do",
+        "  if [ -n \"$id\" ]; then pactl move-sink-input \"$id\" \"$target\" >/dev/null 2>&1 || true; fi",
+        "done"
+    ].join("\n")
+
+    readonly property string audioQueryScript: [
+        "current=$(timeout 2 pactl get-default-sink 2>/dev/null || true)",
+        "sinks=$(timeout 2 pactl -f json list sinks 2>/dev/null || printf '[]')",
+        "cards=$(timeout 2 pactl -f json list cards 2>/dev/null || printf '[]')",
+        "jq -n --arg current \"$current\" --argjson sinks \"$sinks\" --argjson cards \"$cards\" '",
+        'def best_profile($card; $port):',
+        '  [ $port.profiles[]? as $pn',
+        '    | $card.profiles[$pn] as $prof',
+        '    | select($prof != null and $prof.available == true and $prof.sinks == 1',
+        '             and ($pn | startswith("output:")))',
+        '    | {',
+        '        name: $pn,',
+        '        prof: $prof,',
+        '        rank: (if (($pn | test("surround")) | not) and ($pn | test("stereo")) then 0',
+        '               elif (($pn | test("surround")) | not) then 1',
+        '               else 2 end)',
+        '      }',
+        '  ]',
+        '  | sort_by(.rank, -.prof.priority)',
+        '  | .[0] // null;',
+        '',
+        '($cards // []) as $cs',
+        '| ($sinks // []) as $ss',
+        '| ([',
+        '    $cs[] as $c',
+        '    | ([ $ss[]? | select((.properties["device.name"] // "") == $c.name) ]) as $actives',
+        '    | ([ $actives[]?.active_port ] | unique) as $activePorts',
+        '    | [ $c.ports | keys_unsorted[]? as $pn',
+        '        | $c.ports[$pn] as $port',
+        '        | if ($activePorts | index($pn)) != null then',
+        '            ([ $actives[]? | select(.active_port == $pn) ][0]) as $s',
+        '            | (($port.properties["device.product.name"] // "")',
+        '               | if . != "" then . else ($port.description // $s.description // $s.name) end) as $label',
+        '            | {',
+        '                key: ("sink:" + $s.name),',
+        '                label: $label,',
+        '                detail: (($s.description // $s.name) + " · " + ($c.profiles[$c.active_profile].description // $c.active_profile)),',
+        '                sink: $s.name,',
+        '                card: $c.name,',
+        '                profile: $c.active_profile,',
+        '                port: $pn,',
+        '                selected: ($s.name == $current)',
+        '              }',
+        '          else',
+        '            select($pn | test("output|iec958"))',
+        '            | select(($port.availability // "") == "available")',
+        '            | best_profile($c; $port) as $bp',
+        '            | select($bp != null and $bp.name != $c.active_profile)',
+        '            | {',
+        '                key: ("port:" + $c.name + ":" + $bp.name),',
+        '                label: (($port.properties["device.product.name"] // "")',
+        '                        | if . != "" then . else ($port.description // $pn) end),',
+        '                detail: (($c.properties["device.description"] // $c.name)',
+        '                         + " · " + $bp.prof.description),',
+        '                sink: "",',
+        '                card: $c.name,',
+        '                profile: $bp.name,',
+        '                port: $pn,',
+        '                selected: false',
+        '              }',
+        '          end',
+        '      ]',
+        '  ] | add // [])',
+        '+ [ $ss[]?',
+        '    | select((.name | test("[.]pro-output-")) | not)',
+        '    | select((.properties["device.name"] // "") as $dn',
+        '             | ([ $cs[]? | select(.name == $dn) ] | length) == 0)',
+        '    | {',
+        '        key: ("sink:" + .name),',
+        '        label: (.description // .name),',
+        '        detail: (.description // .name),',
+        '        sink: .name,',
+        '        card: "",',
+        '        profile: "",',
+        '        port: "",',
+        '        selected: (.name == $current)',
+        '      }',
+        '  ]',
+        "'"
+    ].join("\n")
+
+    function refreshAudio() {
+        if (audioReadProcess.running) {
+            root.audioRefreshPending = true
+            return
+        }
+        audioReadProcess.running = true
+    }
+
+    function selectAudioOutput(entry) {
+        if (!entry || root.audioBusy) return
+        if (String(entry.sink || "") !== "" && entry.selected === true) return
+        root.audioProblem = ""
+        audioSwitchProcess.command = ["bash", "-c", root.audioSwitchScript,
+            "osetty-audio", String(entry.card || ""), String(entry.profile || ""),
+            String(entry.sink || "")]
+        audioSwitchProcess.running = true
+    }
+
+    Process {
+        id: audioReadProcess
+        running: false
+        command: ["bash", "-c", root.audioQueryScript]
+        stdout: StdioCollector {
+            id: audioText
+            waitForEnd: true
+        }
+        onExited: function(code) {
+            root.audioLoaded = true
+            var list = []
+            try { list = JSON.parse(String(audioText.text || "")) } catch (e) { list = [] }
+            if (!Array.isArray(list)) list = []
+            var cleaned = []
+            for (var i = 0; i < list.length && i < 32; i++) {
+                var entry = list[i]
+                if (!entry || typeof entry.key !== "string") continue
+                cleaned.push({
+                    key: String(entry.key).substring(0, 160),
+                    label: String(entry.label || entry.key).substring(0, 80),
+                    detail: String(entry.detail || "").substring(0, 240),
+                    sink: String(entry.sink || ""),
+                    card: String(entry.card || ""),
+                    profile: String(entry.profile || ""),
+                    selected: entry.selected === true
+                })
+            }
+            root.audioOutputs = cleaned
+            if (root.audioRefreshPending) {
+                root.audioRefreshPending = false
+                root.refreshAudio()
+            }
+        }
+    }
+
+    Process {
+        id: audioSwitchProcess
+        running: false
+        property string failure: ""
+        stdout: StdioCollector { waitForEnd: true }
+        stderr: StdioCollector {
+            waitForEnd: true
+            onStreamFinished: audioSwitchProcess.failure = String(text || "").trim()
+        }
+        onExited: function(code) {
+            if (code !== 0) {
+                root.audioProblem = audioSwitchProcess.failure !== ""
+                    ? audioSwitchProcess.failure : "Could not switch audio output."
+            } else {
+                root.audioProblem = ""
+            }
+            audioSettle.restart()
+        }
+    }
+
+    Timer {
+        id: audioSettle
+        interval: 250
+        repeat: false
+        onTriggered: root.refreshAudio()
+    }
+
     function setResolution(width, height) {
         var hz = root.rateForSize(width, height)
         if (hz === 0) return
@@ -1393,10 +1596,14 @@ Panel {
     Component.onCompleted: {
         root.loadChoice()
         root.refresh()
+        root.refreshAudio()
     }
 
     onOpenedChanged: {
-        if (root.opened) root.refresh()
+        if (root.opened) {
+            root.refresh()
+            root.refreshAudio()
+        }
     }
 
     // Only while open: a closed panel has nothing to show, and the bar glyph
@@ -1405,7 +1612,10 @@ Panel {
         interval: 4000
         repeat: true
         running: root.opened
-        onTriggered: root.refresh()
+        onTriggered: {
+            root.refresh()
+            root.refreshAudio()
+        }
     }
 
     // -- IPC ----------------------------------------------------------------
@@ -1435,6 +1645,16 @@ Panel {
             root.setResolution(width, height)
         }
         function vrr(): void { root.toggleVrr() }
+        function audioOutput(name: string): void {
+            for (var i = 0; i < root.audioOutputs.length; i++) {
+                var entry = root.audioOutputs[i]
+                if (String(entry.key) === name || String(entry.label) === name) {
+                    root.selectAudioOutput(entry)
+                    return
+                }
+            }
+        }
+        function refreshAudio(): void { root.refreshAudio() }
         function refresh(): void { root.refresh() }
         function save(): void { root.saveSettings() }
         // The shell's own summon path only reaches first-party bar widgets, so the
@@ -1584,6 +1804,83 @@ Panel {
                             }
                         }
                     }
+
+                    PanelSeparator {
+                        foreground: Color.foreground
+                        visible: root.outputs.length > 1
+                    }
+
+                    // -- audio output section
+                    PanelSectionHeader {
+                        text: "Audio output"
+                        foreground: Color.foreground
+                        fontFamily: Style.font.family
+                    }
+
+                    Column {
+                        width: parent.width
+                        spacing: Style.space(6)
+
+                        Repeater {
+                            model: root.audioOutputs
+                            delegate: Button {
+                                required property var modelData
+                                width: parent.width
+                                bordered: true
+                                leftAlign: true
+                                selected: modelData.selected === true
+                                enabled: !root.audioBusy
+                                text: modelData.label
+                                tooltipText: {
+                                    var tip = modelData.selected
+                                        ? "Playing through " + modelData.detail
+                                        : "Switch to " + modelData.detail
+                                    if (modelData.sink === "" && modelData.profile !== "")
+                                        tip += "\nSwitches the card's port profile for this output."
+                                    return tip
+                                }
+                                onClicked: root.selectAudioOutput(modelData)
+                            }
+                        }
+                    }
+
+                    Text {
+                        width: parent.width
+                        visible: root.audioOutputs.length === 0
+                        text: root.audioLoaded
+                            ? "No audio outputs found."
+                            : "Reading audio outputs..."
+                        textFormat: Text.PlainText
+                        color: Util.alpha(Color.foreground, 0.55)
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                    }
+
+                    Text {
+                        width: parent.width
+                        visible: root.audioOutputs.length > 0
+                        text: "Both connected HDMI displays are listed: the GPU exposes one "
+                            + "HDMI audio port at a time, so picking the other one switches its "
+                            + "audio port and moves playing streams there."
+                        textFormat: Text.PlainText
+                        color: Util.alpha(Color.foreground, 0.55)
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Text {
+                        width: parent.width
+                        visible: root.audioProblem !== ""
+                        text: root.audioProblem
+                        textFormat: Text.PlainText
+                        color: "#f44"
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.bodySmall
+                        wrapMode: Text.WordWrap
+                    }
+
+                    PanelSeparator { foreground: Color.foreground }
 
                     // -- monitor section
                     PanelSectionHeader {

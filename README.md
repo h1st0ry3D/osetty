@@ -1,6 +1,7 @@
 # Osetty
 
-Omarchy plugin for some quick settings like monitor refresh rate, colors & HDR.
+Omarchy plugin for some quick settings like monitor refresh rate, colors, HDR
+and audio output.
 
 This first version is the Monitor section: HDR mode, bit depth, SDR white and
 saturation, refresh rate and VRR, read from and written to the running Hyprland
@@ -12,6 +13,11 @@ session.
 bar icon (gear) -> panel
   Osetty                    [save]
   3840x2160@60 · HDR auto · 10-bit
+  ------------------------------
+  Audio output
+  [ SAMSUNG ]
+  [ LG TV SSCR2 ]
+  [ Digital Output (S/PDIF) ]
   ------------------------------
   Monitor
   HDR      [ Auto ] [ HDR ] [ SDR ]
@@ -275,6 +281,21 @@ mode, so the file keeps following the display; a resolution picked in the panel
 that is not preferred is written out explicitly. Verified: change anything, do
 not save, run `hyprctl reload` — the saved values come back.
 
+## Audio output
+
+The **Audio output** section lists every output pactl can switch to, including
+connected HDMI displays that are not currently active sinks. This matters on
+Nvidia GPUs: the HDA card exposes only the HDMI port of its active profile, so
+the shell's own audio applet shows one display at a time even when two are
+connected. The panel reads `pactl list cards` and `pactl list sinks` and lists
+each available port beside the active sinks (S/PDIF, USB headset, ...).
+
+Picking an active sink just makes it the default. Picking an inactive HDMI port
+switches the card profile (`pactl set-card-profile`), waits for the matching
+sink, makes it the default and moves playing streams to it. The list is polled
+while the panel is open; nothing runs while it is closed. Switching does not
+touch volume or mute.
+
 ## Requires
 
 - Omarchy with the Quickshell shell, Hyprland 0.55+ (Lua config)
@@ -317,6 +338,9 @@ omarchy-shell h1st0ry3d.osetty.actions refreshRate 60
 omarchy-shell h1st0ry3d.osetty.actions resolution 2560 1440
 omarchy-shell h1st0ry3d.osetty.actions save
 omarchy-shell h1st0ry3d.osetty.actions vrr
+omarchy-shell h1st0ry3d.osetty.actions audioOutput SAMSUNG
+omarchy-shell h1st0ry3d.osetty.actions audioOutput "LG TV SSCR2"
+omarchy-shell h1st0ry3d.osetty.actions refreshAudio
 omarchy-shell h1st0ry3d.osetty.actions refresh
 omarchy-shell h1st0ry3d.osetty.actions panel
 ```
